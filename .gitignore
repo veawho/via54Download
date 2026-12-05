@@ -24,3 +24,8 @@ downloads/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# 本地测试日志
+temp/
+_tmp/
+*.log

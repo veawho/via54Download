@@ -129,10 +129,14 @@ AIGC:
 ## 5. 已知差距与后续方向
 
 1. **BT / ed2k / Metalink 未实现**：当前聚焦 HTTP(S) Range 主路径，协议广度不及 aria2/Gopeed。
+   > 状态更新（v2.1/v2.2）：BT、磁力、Metalink、SSE、浏览器接管、BT 上传/做种/PEX/DHT 均已落地，详见第 6、7 节；**ed2k 经评估决定不做**（理由见第 7 节）。
 2. **浏览器接管**：IDM 的核心体验优势来自浏览器扩展；本项目走 agent 控制面路线，暂不做扩展。
+   > 状态更新（v2.1）：已提供 `browser-extension/` MV3 扩展 + `browser-handoff/1` 协议，见第 6 节。
 3. **磁盘策略**：尚未实现 falloc / 稀疏预分配策略选择，写放大在机械盘上可能偏高。
+   > 状态更新（v2.2）：BT 侧已支持 `BT_SPARSE_FILES` 稀疏/真实预分配切换；HTTP 侧仍为顺序写入。
 4. **Xet 式去重**：内容定义分块 + CAS 对重复资源（同一模型多版本）收益大，属长期方向。
 5. **进度事件回调**：已有 `on_progress` 钩子，尚缺 SSE / WebSocket 推送。
+   > 状态更新（v2.1）：SSE 已落地，WebSocket 仍不做（SSE 足够且零依赖）。
 *（内容由AI生成，仅供参考）*
 
 ## 6. v2.1 实现记录：补齐协议面与推送面
@@ -148,3 +152,44 @@ AIGC:
 仍然存在的差距：ed2k 未实现（协议生态已边缘化，优先级低于 BT 打磨）；Xet 式内容去重仍是长期方向；BT 上传侧仅做基本应答，未实现完整 choke 算法与限速。
 
 扩展执笔过程中的两个协议细节值得留档：peer_id 必须严格 20 字节（Azureus 风格前缀 8 字节 + 12 字节随机），长度错误会让 seeder 直接静默丢弃连接；BEP 9 的元数据消息头是 bencode 字典，必须用游标解析出字典闭合位置，手写 `e` 扫描会把整数终止符误判为字典结束。
+
+## 7. v2.2 实现记录：补齐 BT 上传/做种/PEX/DHT
+
+v2.1 遗留的“上传侧只做基本应答、无 PEX/DHT、无磁盘策略选择”三项在本版本收口，仍为纯标准库：
+
+| 差距项 | 处理方式 | 关键取舍 |
+| --- | --- | --- |
+| BT 上传与做种 | `_drive_peer` 连接后无条件 `UNCHOKE`；`REQUEST` 由 `_serve_request` 读本地分片回 `PIECE`；完成后进入 `_seed_loop` 按 `seed_time` 保活 | 一次请求最多回 4 个 block（`BLOCK_SIZE*4`），超界/未完成 piece 直接丢弃，不给恶意 peer 放大空间；做种期 `status` 保持 `completed`，避免污染 manager/API 的终态判定，做种进度只放 `adaptive.seeding` |
+| PEX（BEP 11） | `ut_pex` 双向：`handle_extended` 解析 `added/added6` 入池，`send_pex` 按 `BT_PEX_INTERVAL` 节流推送 | 单帧最多 50 个 IPv4 peer；对端未声明 `ut_pex` 直接 no-op；池上限 `BT_MAX_PEX_PEERS`，超限保留最新 |
+| DHT（BEP 5） | 新增 `dht.py`：UDP KRPC，bootstrap → `find_node` → `get_peers` → `announce_peer`，K=8、ALPHA=3 | **只在 tracker 与手工 peer 全空时才启用**，本地/内网测试不会触发无谓 UDP 探测；DHT 任何失败都降级为空列表，绝不阻断主流程 |
+| 磁盘策略 | `BT_SPARSE_FILES` 切换 `truncate` 稀疏占位 / 真实写满 | 稀疏默认开启（下载器常规语义），需校验磁盘余量时置 false |
+
+过程中踩到并修掉的三个问题：
+
+1. `bencode.decode(data, pos)` 返回 `(value, next_pos)` 而 `bdecode(data)` 返回原值——DHT 与假 DHT 节点初版误用单返回值，`find_peers` 恒为空。
+2. 做种快照竞态：`start(wait=True)` 原来 `join` 整个线程，会把 `seed_time` 算进等待时长。改为 `wait()` 只等 `_finished`（下载终态），并在 `_complete` 内即刻设置 `_seed_deadline`，做完种窗口从完成瞬间起算。
+3. BT 的 `out_path` 语义是目录，MCP/API/CLI 三处入口可能传入带扩展名的文件名；统一在 `TaskManager` 内退化为父目录，避免产生名为 `xxx.torrent` 的文件夹。
+
+**ed2k 明确不做**：eDonkey2000 依赖中心 server 列表或 Kad 网络，公网生态已基本消失，实现成本高而实际可用性近零；aria2 虽支持，但官方也已停止推进。若将来有内网 eD2k 需求再评估。
+
+**Xet 式 CDC 去重仍不做**：其收益依赖 HuggingFace 侧的服务端 chunk 索引，纯客户端无法单方面获得去重收益，属协议侧封闭能力。
+
+## 8. v2.2 收尾：全量测试与句柄生命周期加固
+
+“全做，全测”这一轮的重心不是加协议，而是把已有能力跑干净、把长期运行的资源泄漏点堵上：
+
+| 问题 | 根因 | 处理 |
+| --- | --- | --- |
+| `POST /v1/downloads/{id}/cancel` 带 `delete_file` 返回 500 | `DownloadTask.cancel()` 老签名不带参数，而 `manager.cancel(tid, delete_file)` 会透传 | `cancel(self, delete_file: bool = False)`；取消后 join 下载线程（≤3s）、关 writer、删 `.via54ctl`，`delete_file=True` 时删目标文件 |
+| 取消后状态被回写成 `paused` | cancel 置位顺序晚于下载线程收尾 | 先设 `CANCELED` + `_finished`，再收线程 |
+| `ResourceWarning: unclosed file`（并发/时序下偶发） | 暂停→续传重建 writer 时旧句柄窗口、取消路径 join 未竟 | 新增 `DownloadTask.close()` / `BittorrentTask.close()`；续传前先关旧 writer；`_run_guarded.finally` 按非下载态收尾；`_FileWriter` 加 `__del__` 兜底 |
+| BT 取消删不掉产物 | 先删文件后关 storage，Windows 上句柄占用 | 改顺序：停线程 → 关 storage → 再按 `delete_file` 删 |
+
+测试基建同轮升级：
+
+1. REST 层改为 `{"ok": true, "data": ...}` 信封解析，新增 `cancel(delete_file)` 与句柄释放回归（`tests/test_integration.py` 的 `HandleReleaseTest`）。
+2. 进程级冒烟脚本从临时脚本转正为 `tests/e2e_smoke.py`：真实拉起 `python -m via54dl serve` 子进程，依次验证 `/health`、`/openapi.json`（OpenAPI 3.0.3）、全局 SSE 与任务 SSE 首帧、HTTP 下载 SHA256、BT 下载 SHA256、handoff 自检与接管、`/v1/stats`、MCP stdio `initialize/tools/list/tools/call`、以及 `cancel(delete_file)` 的产物清理。
+3. 最终基线：`Ran 76 tests` + `ALL PASS`（e2e），`ResourceWarning` 归零；CLI 侧 `via54dl download` 的 HTTP 与 BT 路径各自端到端校验 SHA256 一致。
+
+
+

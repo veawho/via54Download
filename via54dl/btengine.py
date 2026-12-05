@@ -24,7 +24,7 @@ from .engine import (CANCELED, COMPLETED, DOWNLOADING, ERROR, PAUSED, PENDING,
 from .metainfo import (Magnet, Metainfo, MetainfoError, metainfo_from_info_bytes,
                        parse_magnet, parse_torrent)
 from .tracker import TrackerClient, make_peer_id, parse_peer_arg
-
+from .dht import find_peers_via_dht
 
 class BtError(RuntimeError):
     pass
@@ -47,7 +47,13 @@ class _Storage:
             os.makedirs(os.path.dirname(path) or self.root, exist_ok=True)
             fh = open(path, "r+b") if os.path.exists(path) else open(path, "wb+")
             if os.path.getsize(path) != f.length:
-                fh.truncate(f.length)
+                if getattr(config, "BT_SPARSE_FILES", True) or f.length <= 0:
+                    fh.truncate(f.length)        # BEP 6：稀疏占位，分配不写零，省 IO 与等待
+                else:
+                    fh.seek(f.length - 1)
+                    fh.write(b"\x00")            # 预分配模式：真实占满磁盘空间
+                    fh.truncate(f.length)
+                    fh.seek(0)
             self.files.append({
                 "path": path,
                 "fh": fh,
@@ -156,6 +162,10 @@ class BittorrentTask:
                  rate_limit: Optional[float] = None,
                  verify_existing: bool = True,
                  listen_port: int = config.BT_LISTEN_PORT,
+                 seed_time: float = config.BT_SEED_TIME,
+                 upload_rate: float = config.BT_UPLOAD_RATE,
+                 use_dht: bool = config.BT_DHT_ENABLED,
+                 upload_enabled: bool = config.BT_UPLOAD_ENABLED,
                  on_progress=None,
                  task_id: Optional[str] = None):
         self.id = task_id or f"bt_{int(time.time() * 1000)}_{random.randint(1000, 9999)}"
@@ -169,6 +179,10 @@ class BittorrentTask:
         self.rate_limit = rate_limit
         self.verify_existing = verify_existing
         self.listen_port = listen_port
+        self.seed_time = max(0.0, float(seed_time or 0.0))
+        self.upload_rate = float(upload_rate or 0.0)
+        self.use_dht = bool(use_dht)
+        self._upload_enabled = bool(upload_enabled)
         self.on_progress = on_progress
 
         self.peer_id = make_peer_id()
@@ -207,8 +221,19 @@ class BittorrentTask:
         self._active_peers: Dict[str, str] = {}
         self._finished = threading.Event()
         self._last_emit = 0.0
+        # v2.2：上传 / 做种 / PEX
+        self._upload_limiter = _RateLimiter(self.upload_rate or None)
+        self._pex_peers: List[Tuple[str, int]] = []
+        self._pex_seen = set()
+        self._last_pex = 0.0
+        self._seed_deadline: Optional[float] = None
+        self._served_requests = 0
 
     # ---------------- 生命周期 ----------------
+    def set_progress_callback(self, cb) -> None:
+        """与 DownloadTask 对齐：运行期替换进度回调。"""
+        self.on_progress = cb
+
     def start(self, wait: bool = False, timeout: Optional[float] = None):
         with self._lock:
             if self.status not in (PENDING, PAUSED):
@@ -225,9 +250,14 @@ class BittorrentTask:
         return self
 
     def wait(self, timeout: Optional[float] = None):
-        th = self._thread
-        if th is not None:
-            th.join(timeout)
+        """等待下载到达终态（完成/失败/取消）。
+
+        注意：不再 join 下载线程——做种阶段线程仍在运行，若 join 会把 seed_time
+        也算进等待时长，导致调用方在完成瞬间取到的快照丢失做种状态。
+        """
+        if self._thread is None:
+            return self.status
+        self._finished.wait(timeout)
         return self.status
 
     def pause(self):
@@ -256,6 +286,11 @@ class BittorrentTask:
             self.status = CANCELED
             self._t_end = time.time()
         self._finished.set()
+        # 先等下载线程收尾并释放句柄，否则 Windows 下文件被占用无法删除
+        thread = self._thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(3.0)
+        self.close()
         if delete_file and self.out_path:
             self._remove_output()
         return self.status
@@ -284,6 +319,14 @@ class BittorrentTask:
         finally:
             if self._storage is not None:
                 self._storage.flush()
+                # 任务阶段结束（含做种窗口）后释放文件句柄，避免句柄泄漏；
+                # 仅「暂停」保留句柄，resume 时由 _init_storage 先关闭再重开
+                if self.status != PAUSED or self._stop.is_set():
+                    self._stop.set()
+                    for th in list(self._workers.values()):
+                        th.join(2.0)
+                    self._storage.close()
+                    self._storage = None
             self._emit_progress(force=True)
             self._t_end = self._t_end or time.time()
 
@@ -304,6 +347,7 @@ class BittorrentTask:
             self._verify_existing()
         if self._pieces.have >= self._pieces.done.__len__():
             self._complete(resumed=True)
+            self._enter_seed_phase()
             return
         peers = self._gather_peers()
         if not peers:
@@ -312,7 +356,8 @@ class BittorrentTask:
         self._supervise()
         if self._pieces.have >= len(self._pieces.done):
             self._complete()
-        elif self._pause.is_set():
+            self._enter_seed_phase()
+        elif self._pause.is_set() and self.status != CANCELED:
             with self._lock:
                 self.status = PAUSED
         elif not self._stop.is_set():
@@ -343,6 +388,9 @@ class BittorrentTask:
     def _init_storage(self) -> None:
         meta = self.meta
         assert meta is not None
+        if self._storage is not None:      # 暂停后恢复：先释放旧句柄再重开
+            self._storage.close()
+            self._storage = None
         self.total_size = meta.total_size
         name = os.path.basename(meta.name.strip()) or meta.info_hash[:16]
         self.out_path = os.path.join(self.out_dir, name) if not meta.is_single_file \
@@ -393,6 +441,17 @@ class BittorrentTask:
                     seen.add(p)
                     peers.append(p)
         self.peer_count = len(peers)
+        if self.use_dht and self.info_hash and not peers:
+            # 仅在 tracker / 手工 peer 全无结果时才动用 DHT，避免无谓的外网 UDP 探测
+            try:
+                dht_peers = find_peers_via_dht(self.info_hash)
+            except Exception:  # noqa: BLE001 DHT 失败不影响 tracker 结果
+                dht_peers = []
+            for p in dht_peers:
+                if p not in seen:
+                    seen.add(p)
+                    peers.append(p)
+        self.peer_count = len(peers)
         return peers
 
     # ---------------- 元数据（磁力）----------------
@@ -409,6 +468,11 @@ class BittorrentTask:
                                    self.use_system_proxy)
             for p in client.announce(self.trackers, bytes.fromhex(magnet.info_hash),
                                      0, "started", 0, budget=15.0):
+                if p not in seen:
+                    seen.add(p)
+                    peers.append(p)
+        if not peers and self.use_dht:
+            for p in find_peers_via_dht(magnet.info_hash):
                 if p not in seen:
                     seen.add(p)
                     peers.append(p)
@@ -508,6 +572,47 @@ class BittorrentTask:
             self._workers[key] = th
             th.start()
 
+    def _add_workers(self, peers: List[Tuple[str, int]], limit: Optional[int] = None) -> int:
+        """PEX / DHT 增量发现新 peer 时补worker；返回实际新增数量。"""
+        added = 0
+        cap = limit if limit is not None else self.max_peers
+        for ip, port in peers:
+            if added >= cap:
+                break
+            key = f"{ip}:{port}"
+            if key in self._workers or key in self._active_peers:
+                continue
+            if len(self._workers) >= self.max_peers * 2:
+                break
+            th = threading.Thread(target=self._peer_worker, args=(ip, port),
+                                  name=f"bt-peer-{key}", daemon=True)
+            self._workers[key] = th
+            th.start()
+            added += 1
+        return added
+
+    def _ingest_pex(self, peers: List[Tuple[str, int]]) -> None:
+        """吸收 PEX 得到的 peer：去重入库，并立刻补 worker（不阻塞当前循环）。"""
+        if not peers or not getattr(config, "BT_PEX_ENABLED", True):
+            return
+        fresh: List[Tuple[str, int]] = []
+        with self._lock:
+            for ip, port in peers:
+                if ip in ("0.0.0.0", "127.0.0.1") and port == 0:
+                    continue
+                key = (ip, port)
+                if key in self._pex_seen:
+                    continue
+                self._pex_seen.add(key)
+                self._pex_peers.append(key)
+                fresh.append(key)
+            cap = getattr(config, "BT_MAX_PEX_PEERS", 256)
+            if len(self._pex_peers) > cap:
+                self._pex_peers = self._pex_peers[-cap:]
+            self.peer_count = max(self.peer_count, len(self._pex_peers))
+        if fresh:
+            self._add_workers(fresh, limit=max(1, self.max_peers // 2))
+
     def _claim_piece(self, available: Optional[set]) -> Optional[int]:
         with self._lock:
             count = len(self._pieces.done)
@@ -534,11 +639,30 @@ class BittorrentTask:
         if ok:
             self._emit_progress()
 
+    def _seeding_active(self) -> bool:
+        """下载完成后是否继续做种（仅在上传开启且 seed_time > 0 时成立）。"""
+        return (self._upload_enabled and self.seed_time > 0
+                and not self._stop.is_set() and not self._pause.is_set())
+
+    def _enter_seed_phase(self) -> None:
+        """完成下载后进入做种：必要时重新取 peer 启动 worker，再等待 seed_time。"""
+        if not self._seeding_active():
+            return
+        if not any(th.is_alive() for th in list(self._workers.values())):
+            try:
+                peers = self._gather_peers()
+            except Exception:  # noqa: BLE001 做种取 peer 失败不视为任务失败
+                peers = []
+            if peers:
+                self._spawn_workers(peers)
+        self._seed_loop()
+
     def _peer_worker(self, ip: str, port: int) -> None:
         key = f"{ip}:{port}"
         retries = 0
-        while not self._stop.is_set() and not self._pause.is_set() \
-                and self._pieces.have < len(self._pieces.done):
+        while not self._stop.is_set() and not self._pause.is_set():
+            if self._pieces.have >= len(self._pieces.done) and not self._seeding_active():
+                break
             conn = PeerConnection(ip, port, bytes.fromhex(self.info_hash), self.peer_id,
                                   self.connect_timeout)
             try:
@@ -557,13 +681,15 @@ class BittorrentTask:
                 break
             if self._stop.is_set() or self._pause.is_set():
                 break
-            if self._pieces.have >= len(self._pieces.done):
+            if self._pieces.have >= len(self._pieces.done) and not self._seeding_active():
                 break
             time.sleep(min(2.0 * retries, 10.0))
 
     def _drive_peer(self, conn: PeerConnection, available: Optional[set]) -> None:
-        """单 peer 下载循环：申领 piece → 块流水线请求 → 校验落盘。"""
+        """单 peer 下载循环：申领 piece → 块流水线请求 → 校验落盘；完成后可转为做种上传。"""
         conn.send_message(INTERESTED)
+        if self._upload_enabled:
+            conn.send_message(UNCHOKE)          # 无条件对本 peer 上传，与 aria2 默认策略一致
         choked = True
         current: Optional[int] = None
         blocks: Optional[bytearray] = None
@@ -594,8 +720,32 @@ class BittorrentTask:
             inflight.clear()
 
         while not self._stop.is_set() and not self._pause.is_set():
-            if self._pieces.have >= len(self._pieces.done):
+            download_done = self._pieces.have >= len(self._pieces.done)
+            if download_done and not self._seeding_active():
                 return
+            if download_done:
+                # 做种阶段：不再申领 piece，只应答上传 / 接收 PEX
+                if current is not None:
+                    drop_piece()
+                try:
+                    msg = conn.read_message(timeout=1.0)
+                except (PeerError, OSError):
+                    return
+                if msg is None:
+                    continue
+                msg_id, payload = msg
+                last_rx = time.time()
+                if msg_id == EXTENDED:
+                    info = conn.handle_extended(payload)
+                    if isinstance(info, dict) and info.get("pex"):
+                        self._ingest_pex(info["pex"])
+                elif msg_id == REQUEST:
+                    self._serve_request(conn, payload)
+                elif msg_id == CHOKE:
+                    choked = True
+                elif msg_id == UNCHOKE:
+                    choked = False
+                continue
             if current is None:
                 current = self._claim_piece(available)
                 if current is not None:
@@ -610,6 +760,7 @@ class BittorrentTask:
                 continue
             if not choked:
                 pipeline()
+            self._share_pex(conn)
             try:
                 msg = conn.read_message(timeout=1.0)
             except (PeerError, OSError):
@@ -653,15 +804,91 @@ class BittorrentTask:
                         current, blocks, pending = None, None, []
                         inflight.clear()
             elif msg_id == EXTENDED:
-                conn.handle_extended(payload)
+                info = conn.handle_extended(payload)
+                if isinstance(info, dict) and info.get("pex"):
+                    self._ingest_pex(info["pex"])
             elif msg_id == REQUEST:
-                continue                       # 只下载不上传，忽略对端请求
+                self._serve_request(conn, payload)   # 上传：应答对端块请求
             if choked and not inflight:
                 time.sleep(0.1)
 
     def _verify_piece(self, idx: int, buf: bytearray) -> bool:
         size = self.meta.piece_size(idx)
         return hashlib.sha1(bytes(buf[:size])).digest() == self.meta.piece_hashes[idx]
+
+    # ---------------- 上传 / 做种 / PEX ----------------
+    def _serve_request(self, conn: PeerConnection, payload: bytes) -> None:
+        """应答对端块请求：仅上传已校验完成的 piece，越界或未完成一律静默丢弃。"""
+        if not self._upload_enabled or self._storage is None:
+            return
+        try:
+            idx, begin, length = PeerConnection.parse_request(payload)
+        except (PeerError, ValueError, TypeError):
+            return
+        total = len(self._pieces.done)
+        if not (0 <= idx < total) or begin < 0 or length <= 0:
+            return
+        if not self._pieces.done[idx]:
+            return
+        size = self.meta.piece_size(idx)
+        if begin >= size:
+            return
+        length = min(length, size - begin, BLOCK_SIZE * 4)
+        try:
+            data = self._storage.read_at(idx * self.meta.piece_length + begin, length)
+        except (BtError, OSError, ValueError):
+            return
+        try:
+            conn.send_message(PIECE, PeerConnection.msg_piece(idx, begin, data))
+        except (PeerError, OSError):
+            return
+        self._upload_limiter.consume(len(data))
+        with self._lock:
+            self.uploaded += len(data)
+            self._served_requests += 1
+
+    def _share_pex(self, conn: PeerConnection) -> None:
+        """主动向对端分享已知 peer（含 PEX 收集到的），用于扩散可用节点。"""
+        if not getattr(config, "BT_PEX_ENABLED", True):
+            return
+        if not getattr(conn, "remote_ut_pex", None):
+            return
+        now = time.time()
+        if now - self._last_pex < getattr(config, "BT_PEX_INTERVAL", 60.0):
+            return
+        self._last_pex = now
+        with self._lock:
+            pool = list(self._pex_peers)
+        batch = [(ip, port) for ip, port in pool if ":" not in ip][:50]
+        if not batch:
+            return
+        try:
+            conn.send_pex(batch)
+        except (PeerError, OSError):
+            pass
+
+    def _seed_loop(self) -> None:
+        """下载完成后的做种阶段：维持 worker 与上传应答，直到 seed_time 到期或被停止。
+
+        注意：不改变 status（保持 completed），做种信息只出现在 snapshot 的 seeding 字段，
+        以免影响 manager / API 侧对终态的判定。
+        """
+        if not self._seeding_active():
+            return
+        deadline = self._seed_deadline or (time.time() + self.seed_time)
+        self._seed_deadline = deadline
+        while time.time() < deadline:
+            if self._stop.is_set() or self._pause.is_set():
+                break
+            if self._pieces.have < len(self._pieces.done):
+                break
+            if not any(th.is_alive() for th in list(self._workers.values())):
+                break
+            if time.time() - self._last_emit >= 1.0:
+                self._emit_progress()
+            time.sleep(0.2)
+        self._seed_deadline = None
+        self._emit_progress(force=True)
 
     def _note_speed(self, n: int) -> None:
         now = time.time()
@@ -700,6 +927,9 @@ class BittorrentTask:
             self.downloaded = self.total_size
             self.pieces_done = len(self._pieces.done)
             self._t_end = time.time()
+            # 做种窗口在完成瞬间即开始计时，避免 wait() 返回时快照仍显示未做种
+            if self._seeding_active() and self._seed_deadline is None:
+                self._seed_deadline = time.time() + self.seed_time
         self._finished.set()
         if self.trackers and self.info_hash:
             try:
@@ -713,6 +943,18 @@ class BittorrentTask:
         _ = resumed
 
     # ---------------- 快照 ----------------
+    def close(self) -> None:
+        """释放文件句柄（幂等）。暂停后不再续传时可主动调用。"""
+        storage = self._storage
+        if storage is None:
+            return
+        try:
+            storage.flush()
+        except (OSError, ValueError):
+            pass
+        storage.close()
+        self._storage = None
+
     def _emit_progress(self, force: bool = False) -> None:
         cb = self.on_progress
         now = time.time()
@@ -745,6 +987,16 @@ class BittorrentTask:
             "pieces_total": len(self._pieces.done),
             "pieces_done": self._pieces.have,
             "piece_length": self.meta.piece_length if self.meta else 0,
+            "seeding": self._seed_deadline is not None,
+            "seed_remaining": (max(0.0, self._seed_deadline - now)
+                               if self._seed_deadline else 0.0),
+            "uploaded": self.uploaded,
+            "served_requests": self._served_requests,
+            "upload_enabled": self._upload_enabled,
+            "upload_rate": self.upload_rate,
+            "max_peers": self.max_peers,
+            "pex_peers": len(self._pex_peers),
+            "dht_enabled": self.use_dht,
         }
         return TaskSnapshot(
             id=self.id,

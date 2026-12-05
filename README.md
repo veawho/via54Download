@@ -37,6 +37,13 @@ python -m via54dl download https://example.com/big.meta4 -o big.iso
 python -m via54dl download https://example.com/big.torrent -d ./downloads
 python -m via54dl download "magnet:?xt=urn:btih:..." -d ./downloads
 
+# BT 进阶：做种 30 分钟、上传限速 1 MB/s、手工 peer、关掉 DHT
+python -m via54dl download "magnet:?xt=urn:btih:..." -d ./downloads \
+  --seed-time 1800 --upload-rate 1048576 --peer 1.2.3.4:6881 --no-dht
+
+# 只下载不上传（做干净的 leecher）
+python -m via54dl download "magnet:?xt=urn:btih:..." -d ./downloads --no-upload
+
 # 接管浏览器上报的下载（附带 Cookie/Referer/UA）
 python -m via54dl handoff https://example.com/a.zip --cookie "S=xxx" --referer https://site/
 
@@ -104,6 +111,10 @@ SSE 事件帧格式：`event: progress|paused|resumed|canceled|removed` + `data:
 6. **来源类型即协议路由**：`TaskManager.submit()` 按来源判定 http / metalink / torrent / magnet，统一下发到同一份 `TaskSnapshot`，控制面与 MCP 无需区分协议。
 7. **BT 只在 piece 级校验**：每 piece 收齐后 SHA1 校验再落盘，本地已有分片启动时先自检，天然支持断点续传；peer 侧 16 KB block 流水线请求，choke/unchoke 与 keep-alive 由单连接线程管理。
 8. **SSE 走订阅总线**：任务进度回调统一广播到订阅队列，HTTP 侧只做帧编码，慢客户端按队列上限丢最旧事件，不阻塞下载线程。
+9. **可做种、可上传**：默认对 peer 无条件 `UNCHOKE`，收到 `REQUEST` 直接读本地分片回 `PIECE`（限速可选），下载完成后按 `seed_time` 继续保活做种，状态保持 `completed` 不污染终态语义。
+10. **PEX + DHT 双兜底找 peer**：`ut_pex` 双向交换（对端上报的 peer 直接补给 worker 池），tracker 与手工 peer 全空时才动用 BEP5 DHT，避免无谓 UDP 探测。
+11. **稀疏占位可关**：`BT_SPARSE_FILES=true` 用 `truncate` 稀疏占位；置 false 则真实写满，适合需要校验磁盘空间的场景。
+
 
 更多对照研究与实测数据见 [docs/RESEARCH.md](docs/RESEARCH.md)。
 
@@ -124,14 +135,39 @@ SSE 事件帧格式：`event: progress|paused|resumed|canceled|removed` + `data:
 | `BT_PEER_TIMEOUT` | 20 s | peer 读超时 |
 | `BT_METADATA_TIMEOUT` | 45 s | 磁力 ut_metadata 取元数据超时 |
 | `BT_STALL_TIMEOUT` | 30 s | BT 全局停滞判定 |
+| `BT_LISTEN_PORT` | 6881 | 向 tracker/PEX 通告的监听端口（扩展握手 `p` 字段） |
+| `BT_UPLOAD_ENABLED` | true | 是否应答 peer 的 block 请求（上传） |
+| `BT_UPLOAD_RATE` | 0 | 上传限速字节/秒，0 不限速 |
+| `BT_SEED_TIME` | 0 | 下载完成后做种秒数，0 表示不做种 |
+| `BT_SPARSE_FILES` | true | 稀疏占位；false 则真实预分配写满 |
+| `BT_PEX_ENABLED` | true | 是否启用 BEP11 `ut_pex` 交换 |
+| `BT_PEX_INTERVAL` | 60 s | 两次 PEX 推送的最小间隔 |
+| `BT_MAX_PEX_PEERS` | 256 | PEX peer 池上限 |
+| `BT_DHT_ENABLED` | true | tracker/hint 全空时用 BEP5 DHT 找 peer |
+| `BT_DHT_TIMEOUT` | 12 s | 单次 DHT 查询总预算 |
+| `BT_DHT_QUERY_TIMEOUT` | 4 s | 单条 KRPC 超时 |
+| `BT_DHT_BOOTSTRAP` | 4 个公共节点 | DHT 引导节点列表 |
+
+BT 运行期指标（`TaskSnapshot.adaptive`）：`seeding`、`seed_remaining`、`uploaded`、`served_requests`、`upload_enabled`、`upload_rate`、`max_peers`、`pex_peers`、`dht_enabled`。
+
+BT 相关入参在三处入口保持一致（`REST` / `MCP` / `CLI`）：`peers`（`--peer`）、`seed_time`（`--seed-time`）、`upload_rate`（`--upload-rate`）、`upload_enabled`（`--no-upload`）、`use_dht`（`--no-dht`）。BT 任务里 `out_path` / `--out` 语义是**保存目录**，误传带扩展名的文件名会自动退化到其父目录。
+
 
 ## 测试
 
 ```bash
+# 全量单元/集成测试（76 项）
 python -m unittest discover -s tests -v
+
+# 进程级全链路冒烟：真实 serve 子进程 + REST/SSE/HTTP/BT/handoff/MCP 一次跑完
+python tests/e2e_smoke.py
 ```
 
-测试内置本地夹具：`tests/range_server.py`（可模拟服务端单连接限速）、`tests/bt_seeder.py`（本地 BT seeder，支持握手、bitfield、piece 应答与 ut_metadata）。覆盖多连接聚合、暂停续传、Range 退化、多源镜像、Metalink 聚合、SSE 进度流、浏览器接管 Cookie 透传、BT 种子与磁力端到端共 40 个用例。
+测试内置本地夹具：`tests/range_server.py`（可模拟服务端单连接限速）、`tests/bt_seeder.py`（本地 BT seeder，支持握手、bitfield、piece 应答、ut_metadata，并能反向向客户端发 `REQUEST` 验证上传应答）、`tests/test_seed_pex_dht.py` 内的假 DHT 节点（UDP KRPC）。
+
+覆盖范围：多连接聚合、暂停续传、Range 退化、多源镜像、Metalink 聚合、SSE 进度流（全局与单任务过滤）、浏览器接管 Cookie 透传与去重、BT 种子与磁力端到端、BT 上传应答与越界不传、做种窗口（`seed_time`）、PEX 编解码与 peer 池摄取、DHT `find_peers`、v2.2 参数在 manager/API/CLI/MCP 四层的接线与版本一致性，以及任务句柄生命周期（HTTP/BT 取消后释放文件句柄、`cancel` 带 `delete_file` 清理产物），共 **76 个用例**。
+
+
 
 ## 浏览器扩展
 

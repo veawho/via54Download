@@ -74,5 +74,23 @@ BT_MAX_PEER_RETRIES=3            # 单 peer 重连次数
 BT_REQUEST_BLOCKS=16             # 单 peer 在飞块数（16 块 = 256KB）
 BT_STALL_TIMEOUT=30.0            # 单 peer 无数据判定停滞
 BT_METADATA_TIMEOUT=45.0         # 磁力元数据拉取总超时
-BT_LISTEN_PORT=6881              # 上报给 tracker 的监听端口（占位，本实现不监听）
+BT_LISTEN_PORT=6881              # 上报给 tracker 的监听端口（上传/做种模式会真实监听）
+
+# ---------------- BitTorrent v2.2：上传、做种、DHT、PEX ----------------
+BT_UPLOAD_ENABLED = True         # 是否应答对端 REQUEST（下载中即可反哺其他 peer）
+BT_UPLOAD_RATE = 0.0             # 上传限速（字节/秒），0 = 不限
+BT_SEED_TIME = 0.0               # 下载完成后继续做种秒数，0 = 完成后立即退出（与 aria2 --seed-time 对齐）
+BT_SPARSE_FILES = True           # BEP 6 稀疏文件：先 truncate 占位，避免预分配写零开销
+BT_PEX_ENABLED = True            # BEP 11 Peer Exchange：从对端交换 peer 列表
+BT_PEX_INTERVAL = 60.0           # PEX 主动推送间隔（秒）
+BT_MAX_PEX_PEERS = 256           # 单任务经 PEX 累积的 peer 上限
+BT_DHT_ENABLED = True            # BEP 5 主网 DHT：无 tracker 的磁力也可取 peer
+BT_DHT_TIMEOUT = 12.0            # DHT 查询总超时
+BT_DHT_QUERY_TIMEOUT = 4.0       # 单次 KRPC 请求超时
+BT_DHT_BOOTSTRAP = (
+    "router.bittorrent.com:6881",
+    "dht.transmissionbt.com:6881",
+    "dht.libtorrent.org:25401",
+    "router.utorrent.com:6881",
+)
 SOCKET_RCVBUF=1 << 20            # 单连接接收缓冲

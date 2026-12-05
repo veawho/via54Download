@@ -14,6 +14,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from . import config
+from . import __version__
 from .engine import human_size, human_speed
 from .manager import TaskManager
 
@@ -27,15 +28,20 @@ TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "url": {"type": "string", "description": "下载地址（http/https）"},
-                "out_path": {"type": "string", "description": "保存的绝对路径；省略则存到默认目录并按 URL 取名"},
-                "connections": {"type": "integer", "description": f"并发连接数，1-{config.MAX_CONNECTIONS}，默认 {config.DEFAULT_CONNECTIONS}"},
+                "url": {"type": "string", "description": "下载地址（http/https、.torrent 文件路径或 magnet: 磁力链接）"},
+                "out_path": {"type": "string", "description": "保存的绝对路径；省略则存到默认目录并按 URL 取名（BT 时为保存目录）"},
+                "connections": {"type": "integer", "description": f"并发连接数，1-{config.MAX_CONNECTIONS}，默认 {config.DEFAULT_CONNECTIONS}（BT 为最大 peer 数）"},
                 "headers": {"type": "object", "description": "附加请求头，如 Referer / Cookie / User-Agent"},
                 "proxy": {"type": "string", "description": "代理，如 http://127.0.0.1:7890；省略则自动探测系统代理"},
                 "adaptive": {"type": "boolean", "description": "是否自适应扩缩容，默认 true"},
                 "rate_limit": {"type": "number", "description": "限速（字节/秒），省略表示不限速"},
                 "wait": {"type": "boolean", "description": "true 则阻塞到下载结束再返回（长任务慎用）"},
                 "timeout": {"type": "number", "description": "配合 wait 使用的最大等待秒数"},
+                "peers": {"type": "array", "items": {"type": "string"}, "description": "BT 手工 peer 列表，形如 ip:port"},
+                "seed_time": {"type": "number", "description": "BT 下载完成后的做种秒数，0 表示不做种"},
+                "upload_enabled": {"type": "boolean", "description": "BT 是否允许上传应答，默认 true"},
+                "upload_rate": {"type": "number", "description": "BT 上传限速（字节/秒），省略表示不限"},
+                "use_dht": {"type": "boolean", "description": "BT 无 tracker 时是否用 DHT 兜底找 peer，默认 true"},
             },
             "required": ["url"],
         },
@@ -142,7 +148,7 @@ class McpServer:
             return self._result(msg_id, {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "via54dl", "version": "2.1.0"},
+                "serverInfo": {"name": "via54dl", "version": __version__},
             })
         if method in ("notifications/initialized", "initialized"):
             return None
@@ -187,6 +193,11 @@ class McpServer:
                 rate_limit=args.get("rate_limit"),
                 wait=bool(args.get("wait", False)),
                 timeout=args.get("timeout"),
+                peer_hint=args.get("peers") or None,
+                seed_time=args.get("seed_time"),
+                use_dht=args.get("use_dht"),
+                upload_rate=args.get("upload_rate"),
+                upload_enabled=args.get("upload_enabled"),
             )
             return _render(snap)
 
@@ -197,9 +208,12 @@ class McpServer:
                 body["userAgent"] = args["user_agent"]
             req = parse_handoff(body, self.manager.default_connections)
             out_dir = args.get("out_dir") or self.manager.default_dir
+            from .btengine import is_torrent_source
+            target = (out_dir if is_torrent_source(req.url)
+                      else os.path.join(out_dir, req.filename))
             snap = self.manager.submit(
                 req.url,
-                out_path=os.path.join(out_dir, req.filename),
+                out_path=target,
                 connections=req.connections,
                 headers=req.headers(),
                 proxy=req.proxy,

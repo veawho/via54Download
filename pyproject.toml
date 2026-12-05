@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "via54download"
-version = "2.1.0"
+version = "2.2.0"
 description = "Zero-dependency multi-connection download engine with REST and MCP control planes for agents"
 readme = "README.md"
 requires-python = ">=3.9"

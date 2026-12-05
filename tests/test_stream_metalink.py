@@ -198,7 +198,9 @@ class SSEStreamTest(unittest.TestCase):
         req = urllib.request.Request(f"http://127.0.0.1:{self.api.port}/health")
         with urllib.request.urlopen(req, timeout=10) as resp:
             caps = json.loads(resp.read().decode("utf-8"))["data"]["capabilities"]
-        for cap in ("sse-progress", "bittorrent", "magnet", "metalink"):
+        for cap in ("sse-progress", "bittorrent", "magnet", "metalink",
+                    "browser-handoff", "bt-upload", "bt-seeding",
+                    "bt-pex", "bt-dht", "bt-sparse-files"):
             self.assertIn(cap, caps)
 
 

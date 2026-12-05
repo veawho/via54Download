@@ -40,9 +40,41 @@ def _progress_printer(interval: float = 0.35):
     return cb
 
 
+def _await_seeding(task, seed_time: float) -> None:
+    """CLI 前台做种：等 seed_time 走完；Ctrl+C 可提前结束。"""
+    deadline = time.time() + seed_time + 10.0
+    while time.time() < deadline:
+        try:
+            snap = task.snapshot()
+        except Exception:
+            return
+        info = snap.adaptive or {}
+        if not info.get("seeding"):
+            return
+        remain = float(info.get("seed_remaining") or 0.0)
+        uploaded = info.get("uploaded") or 0
+        sys.stdout.write("\r做种中… 剩余 %5.1fs  已上传 %s        "
+                         % (remain, human_size(uploaded)))
+        sys.stdout.flush()
+        if remain <= 0:
+            break
+        time.sleep(0.5)
+    sys.stdout.write("\r" + " " * 100 + "\r")
+    print("做种结束")
+
+
 def cmd_download(args) -> int:
+    from .btengine import is_torrent_source
+    bt = is_torrent_source(args.url)
     out = args.out
-    if not out:
+    if bt:
+        # BT 的来源是 torrent/磁力，输出参数只表示目录
+        base = args.out or args.dir or os.getcwd()
+        if not os.path.isdir(base) and os.path.splitext(base)[1]:
+            base = os.path.dirname(base) or os.getcwd()
+        os.makedirs(base, exist_ok=True)
+        out = base
+    elif not out:
         base = args.dir or os.getcwd()
         os.makedirs(base, exist_ok=True)
         out = os.path.join(base, suggest_filename(args.url))
@@ -55,6 +87,11 @@ def cmd_download(args) -> int:
     snap = mgr.submit(args.url, out_path=out, connections=args.connections,
                       headers=headers, proxy=args.proxy,
                       adaptive=not args.no_adaptive, rate_limit=args.rate,
+                      peer_hint=args.peer or None,
+                      seed_time=args.seed_time,
+                      use_dht=not args.no_dht,
+                      upload_rate=args.upload_rate,
+                      upload_enabled=not args.no_upload,
                       wait=False)
     task = mgr._tasks.get(snap.id)  # noqa: SLF001
     if task:
@@ -71,6 +108,8 @@ def cmd_download(args) -> int:
     if final.error:
         print(f"错误: {final.error}")
         return 1
+    if bt and args.seed_time and final.status == "completed" and task is not None:
+        _await_seeding(task, args.seed_time)
     return 0 if final.status == "completed" else 2
 
 
@@ -203,6 +242,13 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--proxy", help="代理，如 http://127.0.0.1:7890")
     d.add_argument("--rate", type=float, help="限速 字节/秒")
     d.add_argument("--no-adaptive", action="store_true", help="关闭自适应并发")
+    d.add_argument("--seed-time", type=float, default=None,
+                   help="BT 下载完成后的做种秒数（0 表示不做种）")
+    d.add_argument("--upload-rate", type=float, default=None,
+                   help="BT 上传限速 字节/秒，0 表示不限")
+    d.add_argument("--no-upload", action="store_true", help="BT 只下载不上传")
+    d.add_argument("--no-dht", action="store_true", help="BT 关闭 DHT 兜底找 peer")
+    d.add_argument("--peer", action="append", help="BT 手工 peer，形如 ip:port，可多次")
     d.add_argument("--timeout", type=float, help="最大等待秒数")
     d.set_defaults(func=cmd_download)
 

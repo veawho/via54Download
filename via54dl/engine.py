@@ -133,6 +133,7 @@ class _FileWriter:
     def __init__(self, path: str, total: Optional[int]):
         self.path = path
         self._lock = threading.Lock()
+        self._closed = False
         self._fh = open(path, "r+b" if os.path.exists(path) else "w+b")
         if total:
             try:
@@ -141,32 +142,48 @@ class _FileWriter:
             except OSError:
                 pass
 
-    def write_at(self, offset: int, data: bytes) -> None:
+    def write_at(self, offset: int, data: bytes) -> bool:
         with self._lock:
+            if self._closed:
+                return False
             self._fh.seek(offset)
             self._fh.write(data)
+            return True
 
     def sync(self) -> None:
         with self._lock:
+            if self._closed:
+                return
             try:
                 self._fh.flush()
-            except OSError:
+            except (OSError, ValueError):
                 pass
 
     def truncate(self, size: int) -> None:
         with self._lock:
+            if self._closed:
+                return
             try:
                 self._fh.truncate(size)
-            except OSError:
+            except (OSError, ValueError):
                 pass
 
     def close(self) -> None:
         with self._lock:
+            if self._closed:
+                return
+            self._closed = True
             try:
                 self._fh.flush()
                 self._fh.close()
-            except OSError:
+            except (OSError, ValueError):
                 pass
+
+    def __del__(self) -> None:  # pragma: no cover - 兜底释放
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 # ---------------- 下载任务 ----------------
@@ -245,6 +262,23 @@ class DownloadTask:
         self._last_throttle_status: int = 0
 
     # ---------------- 生命周期 ----------------
+    def set_progress_callback(
+            self, cb: Optional[Callable[["TaskSnapshot"], None]]) -> None:
+        """运行期替换进度回调（CLI 拿到任务后挂实时进度条用）。"""
+        self.on_progress = cb
+
+    def close(self) -> None:
+        """释放底层文件句柄（幂等）。"""
+        writer = self._writer
+        if writer is None:
+            return
+        try:
+            writer.sync()
+        except (OSError, ValueError, AttributeError):
+            pass
+        writer.close()
+        self._writer = None
+
     def start(self, wait: bool = False, timeout: Optional[float] = None) -> "DownloadTask":
         with self._lock:
             if self.status not in (PENDING, PAUSED):
@@ -287,7 +321,7 @@ class DownloadTask:
                     self._thread.start()
         return self.status
 
-    def cancel(self) -> str:
+    def cancel(self, delete_file: bool = False) -> str:
         with self._lock:
             self._stop.set()
             if self._gate is not None:
@@ -295,7 +329,25 @@ class DownloadTask:
             self.status = CANCELED
             self._t_end = time.time()
         self._close_fetchers()
+        # 等下载线程收尾释放文件句柄，避免 Windows 下删除被占用
+        thread = self._thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(3.0)
+        if self.status == CANCELED:
+            self.close()      # 兜底：线程未在窗口内收尾时由调用方释放句柄
         self._save_control()
+        if delete_file and self.out_path:
+            try:
+                if os.path.isfile(self.out_path):
+                    os.remove(self.out_path)
+            except OSError:
+                pass
+            ctl = self.ctl_path
+            try:
+                if os.path.isfile(ctl):
+                    os.remove(ctl)
+            except OSError:
+                pass
         return self.status
 
     # ---------------- 主流程 ----------------
@@ -313,6 +365,10 @@ class DownloadTask:
                 self.status = ERROR
                 self.error = f"{type(exc).__name__}: {exc}"
                 self._t_end = time.time()
+        finally:
+            # 终态/暂停态下由任务自行释放句柄，防止长期持有文件
+            if self._writer is not None and self.status != DOWNLOADING:
+                self.close()
 
     def _run(self) -> None:
         proxy = self.proxy_spec
@@ -349,7 +405,10 @@ class DownloadTask:
             self._finalize(resumed=resumed)
             return
 
-        # 5) 目标文件
+        # 5) 目标文件（续传/重跑时先释放旧句柄）
+        if self._writer is not None:
+            self._writer.close()
+            self._writer = None
         self._writer = _FileWriter(self.out_path, self.total_size)
 
         # 6) 并发控制器
@@ -381,11 +440,17 @@ class DownloadTask:
         # 8) 收尾
         if self.status == CANCELED:
             self._save_control()
+            if self._writer is not None:
+                self._writer.close()
+                self._writer = None
             return
         if self._pause_req.is_set():
             self._save_control()
             self._close_fetchers()
-            self._writer.sync()
+            if self._writer is not None:
+                self._writer.sync()
+                self._writer.close()
+                self._writer = None
             return
         if self._fatal:
             self._save_control()
@@ -525,7 +590,9 @@ class DownloadTask:
                 if self._pause_req.is_set() or self._abort.get(cid):
                     self._settle_abort(cid, start, written, end)
                     return False, "暂停或回收", True, 0.0
-                self._writer.write_at(start + written, data)  # type: ignore[union-attr]
+                if not self._writer.write_at(start + written, data):  # type: ignore[union-attr]
+                    self._settle_abort(cid, start, written, end)
+                    return False, "写入句柄已关闭", True, 0.0
                 written += len(data)
                 self._bytes_total += len(data)
                 self.downloaded = self._pieces.progress_bytes() + self._inflight_bytes()
@@ -571,7 +638,7 @@ class DownloadTask:
         assert self._pieces is not None
         try:
             self._writer.sync()  # type: ignore[union-attr]
-        except (AttributeError, OSError):
+        except (AttributeError, OSError, ValueError):
             pass
         self._pieces.abort_prefix(start, start + written, end)
         self.downloaded = self._pieces.progress_bytes()
@@ -705,6 +772,7 @@ class DownloadTask:
             except (OSError, AttributeError):
                 pass
             self._writer.close()
+            self._writer = None
         self._close_fetchers()
         self._t_end = time.time()
         self.updated_at = self._t_end

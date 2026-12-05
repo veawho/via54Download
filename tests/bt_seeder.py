@@ -40,6 +40,10 @@ class Seeder:
         self._threads: List[threading.Thread] = []
         self.requests_served = 0
         self._lock = threading.Lock()
+        # v2.2：反向请求能力，用于验证客户端的「上传应答」链路
+        self.clients: List[socket.socket] = []
+        self.uploaded_pieces = {}          # (index, begin) -> bytes
+        self.upload_event = threading.Event()
         self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
 
     @property
@@ -87,6 +91,8 @@ class Seeder:
             sock.sendall(bytes([19]) + PROTOCOL + bytes(reserved)
                          + bytes.fromhex(self.info_hash) + self.peer_id)
             sock.sendall(_frame(5, bytes([0xFF] * ((self.piece_count + 7) // 8))))
+            with self._lock:
+                self.clients.append(sock)
             while not self._stop.is_set():
                 msg = self._read_message(sock)
                 if msg is None:
@@ -100,6 +106,11 @@ class Seeder:
                     sock.sendall(_frame(7, struct.pack("!II", index, begin) + chunk))
                     with self._lock:
                         self.requests_served += 1
+                elif msg_id == 7:    # 客户端上传给我们的 piece
+                    index, begin = struct.unpack("!II", payload[:8])
+                    with self._lock:
+                        self.uploaded_pieces[(index, begin)] = payload[8:]
+                    self.upload_event.set()
                 elif msg_id == 20:
                     self._handle_extended(sock, payload)
                 elif msg_id == 0:
@@ -143,6 +154,20 @@ class Seeder:
     def _block(self, index: int, begin: int, length: int) -> bytes:
         start = index * self.piece_length + begin
         return self.data[start:start + length]
+
+    def request_from_peers(self, index: int = 0, begin: int = 0,
+                           length: int = BLOCK) -> int:
+        """向所有已连接客户端发起 REQUEST，用于验证对方的上传应答。"""
+        sent = 0
+        with self._lock:
+            targets = list(self.clients)
+        for sock in targets:
+            try:
+                sock.sendall(_frame(6, struct.pack("!III", index, begin, length)))
+                sent += 1
+            except OSError:
+                continue
+        return sent
 
     @staticmethod
     def _recv_exact(sock: socket.socket, n: int) -> Optional[bytes]:

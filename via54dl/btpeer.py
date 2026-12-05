@@ -32,6 +32,7 @@ CANCEL = 8
 EXTENDED = 20
 
 UT_METADATA = b"ut_metadata"
+UT_PEX = b"ut_pex"
 
 
 class PeerError(Exception):
@@ -65,10 +66,12 @@ class PeerConnection:
         self.sock: Optional[socket.socket] = None
         self._buf = bytearray()
         self.stats = PeerStats(ip=ip, port=port)
-        # 对端扩展：ut_metadata 的扩展 id
+        # 对端扩展：ut_metadata / ut_pex 的扩展 id
         self.remote_ut_metadata: Optional[int] = None
+        self.remote_ut_pex: Optional[int] = None
         self.remote_metadata_size: int = 0
         self.supports_extended = False
+        self.pex_peers: List[Tuple[str, int]] = []   # BEP 11 累积的 peer 列表
 
     # -------- 连接与握手 --------
     def connect(self) -> None:
@@ -122,9 +125,12 @@ class PeerConnection:
             self._send_extended_handshake()
 
     def _send_extended_handshake(self) -> None:
+        mapping = {UT_METADATA: 1}
+        if getattr(config, "BT_PEX_ENABLED", True):
+            mapping[UT_PEX] = 2
         payload = encode({
-            b"m": {UT_METADATA: 1},
-            b"v": b"via54dl 2.0",
+            b"m": mapping,
+            b"v": b"via54dl 2.2",
             b"p": getattr(config, "BT_LISTEN_PORT", 6881),
             b"reqq": 128,
         })
@@ -196,6 +202,11 @@ class PeerConnection:
         return struct.unpack("!III", payload[:12])
 
     @staticmethod
+    def msg_piece(index: int, begin: int, data: bytes) -> bytes:
+        """上传用：构造 PIECE 消息负载（index + begin + 数据）。"""
+        return struct.pack("!II", index, begin) + data
+
+    @staticmethod
     def parse_piece(payload: bytes) -> Tuple[int, int, bytes]:
         index, begin = struct.unpack("!II", payload[:8])
         return index, begin, payload[8:]
@@ -231,6 +242,11 @@ class PeerConnection:
         ext_id = payload[0]
         body = payload[1:]
         if ext_id != 0:
+            if self.remote_ut_pex is not None and ext_id == self.remote_ut_pex:
+                peers = self.parse_pex(body)
+                if peers:
+                    self.pex_peers.extend(peers)
+                    return {"pex": peers}
             return {"__ext_id__": ext_id, "__body__": body}
         try:
             root = bdecode(body)
@@ -244,8 +260,60 @@ class PeerConnection:
                 self.remote_ut_metadata = int(mapping[UT_METADATA])
             except (TypeError, ValueError):
                 self.remote_ut_metadata = None
+        if isinstance(mapping, dict) and UT_PEX in mapping:
+            try:
+                self.remote_ut_pex = int(mapping[UT_PEX])
+            except (TypeError, ValueError):
+                self.remote_ut_pex = None
         self.remote_metadata_size = int(root.get(b"metadata_size") or 0)
         return {"handshake": root}
+
+    @staticmethod
+    def parse_pex(body: bytes) -> List[Tuple[str, int]]:
+        """BEP 11：解析 ut_pex 的 added 字段（每 6 字节 = IPv4 + 端口）。"""
+        if not body:
+            return []
+        try:
+            root = bdecode(body)
+        except BencodeError:
+            return []
+        if not isinstance(root, dict):
+            return []
+        out: List[Tuple[str, int]] = []
+        for key in (b"added", b"added6"):
+            raw = root.get(key)
+            if not isinstance(raw, (bytes, bytearray)):
+                continue
+            step = 6 if key == b"added" else 18
+            for off in range(0, len(raw) - step + 1, step):
+                chunk = raw[off:off + step]
+                try:
+                    if step == 6:
+                        ip = socket.inet_ntop(socket.AF_INET, chunk[:4])
+                    else:
+                        ip = socket.inet_ntop(socket.AF_INET6, chunk[:16])
+                    port = int.from_bytes(chunk[-2:], "big")
+                except (OSError, ValueError):
+                    continue
+                if 0 < port <= 65535:
+                    out.append((ip, port))
+        return out
+
+    def send_pex(self, added: List[Tuple[str, int]]) -> None:
+        """向对端推送 peer 列表（本端主动 PEX）。"""
+        if not self.remote_ut_pex or not added:
+            return
+        raw = bytearray()
+        for ip, port in added[:50]:
+            try:
+                raw += socket.inet_aton(ip)
+            except OSError:
+                continue
+            raw += int(port).to_bytes(2, "big")
+        if not raw:
+            return
+        payload = encode({b"added": bytes(raw), b"added.f": b"\x00" * (len(raw) // 6)})
+        self.send_message(EXTENDED, bytes([self.remote_ut_pex]) + payload)
 
     def request_metadata_piece(self, piece: int) -> None:
         if not self.remote_ut_metadata:

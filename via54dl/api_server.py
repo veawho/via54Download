@@ -39,7 +39,7 @@ from .handoff import (HANDOFF_TOKEN_HEADER, HandoffError, HandoffRegistry,
 from .manager import TaskManager
 from .netutil import resolve_proxy
 
-API_VERSION = "2.1.0"
+API_VERSION = "2.2.0"
 
 SPEC = {
     "name": "via54dl",
@@ -69,6 +69,61 @@ SPEC = {
         {"method": "GET", "path": "/v1/handoff", "desc": "扩展接入自检信息"},
     ],
 }
+
+_TYPE_MAP = {"str": "string", "string": "string", "int": "integer",
+             "number": "number", "bool": "boolean", "boolean": "boolean",
+             "obj": "object", "object": "object"}
+
+
+def _json_schema(fields: Dict[str, str]) -> Dict[str, Any]:
+    """把 body 描述表转成 JSON Schema（可选字段以 ? 结尾）。"""
+    props: Dict[str, Any] = {}
+    required = []
+    for name, decl in fields.items():
+        optional = str(decl).endswith("?")
+        kind = _TYPE_MAP.get(str(decl).rstrip("?"), "string")
+        props[name] = {"type": kind}
+        if not optional:
+            required.append(name)
+    schema: Dict[str, Any] = {"type": "object", "properties": props}
+    if required:
+        schema["required"] = required
+    return schema
+
+
+def _build_paths(endpoints: list) -> Dict[str, Any]:
+    """由 endpoints 描述派生标准 OpenAPI paths。"""
+    paths: Dict[str, Any] = {}
+    for ep in endpoints:
+        method = ep["method"].lower()
+        op: Dict[str, Any] = {
+            "summary": ep.get("desc", ""),
+            "responses": {
+                "200": {"description": "成功，返回 {\"ok\": true, \"data\": ...}"},
+                "401": {"description": "缺少或错误的访问令牌"},
+                "404": {"description": "任务或路由不存在"},
+            },
+        }
+        if ep.get("body"):
+            op["requestBody"] = {
+                "required": True,
+                "content": {"application/json": {
+                    "schema": _json_schema(ep["body"])}},
+            }
+        paths.setdefault(ep["path"], {})[method] = op
+    return paths
+
+
+# 标准 OpenAPI 3.0.3 结构（外部 agent / 代码生成器可直接消费），
+# 同时保留 endpoints 字段供旧版调用方使用。
+SPEC["openapi"] = "3.0.3"
+SPEC["info"] = {
+    "title": "via54dl",
+    "version": API_VERSION,
+    "description": SPEC["description"],
+    "license": {"name": "MIT"},
+}
+SPEC["paths"] = _build_paths(SPEC["endpoints"])
 
 
 class _QuietThreadingHTTPServer(ThreadingHTTPServer):
@@ -210,7 +265,8 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
                                      "resume", "adaptive-concurrency",
                                      "proxy", "rate-limit", "sse-progress",
                                      "bittorrent", "magnet", "metalink",
-                                     "browser-handoff"],
+                                     "browser-handoff", "bt-upload", "bt-seeding",
+                                     "bt-pex", "bt-dht", "bt-sparse-files"],
                     "default_connections": manager.default_connections,
                     "max_connections": config.MAX_CONNECTIONS,
                     "max_concurrent_tasks": manager.max_concurrent,
@@ -427,6 +483,10 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
                     timeout=body.get("timeout"),
                     peer_hint=body.get("peers") or None,
                     verify_existing=bool(body.get("verify_existing", True)),
+                    seed_time=body.get("seed_time"),
+                    use_dht=body.get("use_dht"),
+                    upload_rate=body.get("upload_rate"),
+                    upload_enabled=body.get("upload_enabled"),
                 )
             except Exception as exc:  # noqa: BLE001
                 return self._err(500, f"创建任务失败：{type(exc).__name__}: {exc}")

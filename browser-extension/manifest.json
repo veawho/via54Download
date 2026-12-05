@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "via54dl 下载接管",
-  "version": "1.0.0",
+  "version": "2.2.0",
   "description": "把浏览器里的下载交给 via54dl 多连接引擎：带上 Cookie/Referer/UA，分段加速 + 断点续传。",
   "minimum_chrome_version": "102",
   "permissions": [
