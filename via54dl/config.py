@@ -66,3 +66,13 @@ ALLOC_MODE = "auto"               # auto | falloc | none
 API_HOST = "127.0.0.1"
 API_PORT = 8770
 MAX_CONCURRENT_TASKS = 3
+
+# ---------------- BitTorrent ----------------
+BT_MAX_PEERS=32                 # 同时连接的 peer 上限
+BT_PEER_TIMEOUT=20.0             # 单 peer 连接/读取超时
+BT_MAX_PEER_RETRIES=3            # 单 peer 重连次数
+BT_REQUEST_BLOCKS=16             # 单 peer 在飞块数（16 块 = 256KB）
+BT_STALL_TIMEOUT=30.0            # 单 peer 无数据判定停滞
+BT_METADATA_TIMEOUT=45.0         # 磁力元数据拉取总超时
+BT_LISTEN_PORT=6881              # 上报给 tracker 的监听端口（占位，本实现不监听）
+SOCKET_RCVBUF=1 << 20            # 单连接接收缓冲

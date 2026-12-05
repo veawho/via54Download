@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "via54dl 下载接管",
+  "version": "1.0.0",
+  "description": "把浏览器里的下载交给 via54dl 多连接引擎：带上 Cookie/Referer/UA，分段加速 + 断点续传。",
+  "minimum_chrome_version": "102",
+  "permissions": [
+    "downloads",
+    "alarms",
+    "cookies",
+    "storage",
+    "notifications",
+    "tabs"
+  ],
+  "host_permissions": [
+    "<all_urls>",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "options_page": "options.html",
+  "action": {
+    "default_title": "via54dl 接管状态",
+    "default_popup": "popup.html"
+  }
+}

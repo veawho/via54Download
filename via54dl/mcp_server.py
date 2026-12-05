@@ -97,6 +97,25 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "handoff_download",
+        "description": ("接管浏览器里的下载：带上 Cookie / Referer / User-Agent 等会话上下文，"
+                        "交由多连接引擎下载，可突破需要登录态的资源。"),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "浏览器上报的真实下载地址"},
+                "filename": {"type": "string", "description": "建议文件名"},
+                "referer": {"type": "string", "description": "页面来源"},
+                "cookie": {"type": "string", "description": "该 URL 的 Cookie 串"},
+                "user_agent": {"type": "string", "description": "浏览器 UA"},
+                "headers": {"type": "object", "description": "其它附加请求头"},
+                "connections": {"type": "integer"},
+                "out_dir": {"type": "string", "description": "保存目录，默认下载目录"},
+            },
+            "required": ["url"],
+        },
+    },
+    {
         "name": "download_stats",
         "description": "全局吞吐：活动任务数、总速度、总连接数。",
         "inputSchema": {"type": "object", "properties": {}},
@@ -123,7 +142,7 @@ class McpServer:
             return self._result(msg_id, {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "via54dl", "version": "2.0.0"},
+                "serverInfo": {"name": "via54dl", "version": "2.1.0"},
             })
         if method in ("notifications/initialized", "initialized"):
             return None
@@ -168,6 +187,23 @@ class McpServer:
                 rate_limit=args.get("rate_limit"),
                 wait=bool(args.get("wait", False)),
                 timeout=args.get("timeout"),
+            )
+            return _render(snap)
+
+        if name == "handoff_download":
+            from .handoff import parse_handoff
+            body = dict(args)
+            if args.get("user_agent"):
+                body["userAgent"] = args["user_agent"]
+            req = parse_handoff(body, self.manager.default_connections)
+            out_dir = args.get("out_dir") or self.manager.default_dir
+            snap = self.manager.submit(
+                req.url,
+                out_path=os.path.join(out_dir, req.filename),
+                connections=req.connections,
+                headers=req.headers(),
+                proxy=req.proxy,
+                use_system_proxy=req.use_system_proxy,
             )
             return _render(snap)
 

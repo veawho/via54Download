@@ -5,11 +5,14 @@ agent 侧只需要面对这一个对象（或其 HTTP / MCP 封装）。
 from __future__ import annotations
 
 import os
+import queue
 import threading
 import time
 from typing import Dict, List, Optional
 
 from . import config
+from .btengine import BittorrentTask, is_torrent_source
+from .metalink import MetalinkError, is_metalink_source, parse_metalink
 from .engine import (CANCELED, COMPLETED, ERROR, PAUSED, PENDING, DownloadTask,
                      TaskSnapshot, human_size, human_speed, suggest_filename)
 
@@ -19,12 +22,48 @@ class TaskManager:
                  max_concurrent: int = config.MAX_CONCURRENT_TASKS,
                  default_connections: int = config.DEFAULT_CONNECTIONS):
         self.default_dir = os.path.abspath(default_dir or os.getcwd())
+        try:
+            os.makedirs(self.default_dir, exist_ok=True)
+        except OSError:
+            pass
         self.max_concurrent = max(1, int(max_concurrent))
         self.default_connections = default_connections
         self._tasks: Dict[str, DownloadTask] = {}
         self._order: List[str] = []
         self._lock = threading.RLock()
         self._sem = threading.Semaphore(self.max_concurrent)
+        self._subs: List["queue.Queue"] = []
+
+    # ---------------- 进度事件总线 ----------------
+    def subscribe(self) -> "queue.Queue":
+        """订阅进度事件；调用方负责消费并在结束时 unsubscribe。"""
+        q: "queue.Queue" = queue.Queue(maxsize=256)
+        with self._lock:
+            self._subs.append(q)
+        return q
+
+    def unsubscribe(self, q: "queue.Queue") -> None:
+        with self._lock:
+            if q in self._subs:
+                self._subs.remove(q)
+
+    def _publish(self, snap: TaskSnapshot, event: str = "progress") -> None:
+        payload = {"event": event, "task": snap.to_dict(), "stats": self.stats()}
+        with self._lock:
+            subs = list(self._subs)
+        for q in subs:
+            try:
+                q.put_nowait(payload)
+            except queue.Full:
+                # 订阅方消费过慢：丢弃最旧事件，保证总线不拖慢下载线程
+                try:
+                    q.get_nowait()
+                    q.put_nowait(payload)
+                except (queue.Empty, queue.Full):
+                    pass
+
+    def _on_task_progress(self, snap: TaskSnapshot) -> None:
+        self._publish(snap)
 
     # ---------------- 提交 ----------------
     def submit(self, url: str, out_path: Optional[str] = None,
@@ -35,19 +74,56 @@ class TaskManager:
                adaptive: bool = True,
                rate_limit: Optional[float] = None,
                wait: bool = False,
-               timeout: Optional[float] = None) -> TaskSnapshot:
-        if not out_path:
-            out_path = os.path.join(self.default_dir, suggest_filename(url))
-        task = DownloadTask(
-            url=url,
-            out_path=out_path,
-            connections=connections or self.default_connections,
-            headers=headers,
-            proxy=proxy,
-            use_system_proxy=use_system_proxy,
-            adaptive=adaptive,
-            rate_limit=rate_limit,
-        )
+               timeout: Optional[float] = None,
+               peer_hint: Optional[List[str]] = None,
+               verify_existing: bool = True) -> TaskSnapshot:
+        extra_sources: Optional[List[str]] = None
+        verify_sha256: Optional[str] = None
+        # Metalink：解析镜像清单，交给 HTTP 多连接引擎做多源聚合
+        if is_metalink_source(url):
+            from .metalink import load_metalink
+            ml = load_metalink(url)
+            extra_sources = list(ml.urls[1:])
+            verify_sha256 = ml.sha256
+            if not out_path:
+                out_path = os.path.join(self.default_dir, ml.filename or "metalink.bin")
+            url = ml.urls[0]
+        # BT / 磁力走独立任务实现，其余走 HTTP 多连接引擎
+        if is_torrent_source(url):
+            task = BittorrentTask(
+                source=url,
+                out_dir=out_path or self.default_dir,
+                max_peers=connections or config.BT_MAX_PEERS,
+                peer_hint=peer_hint,
+                proxy=proxy,
+                use_system_proxy=use_system_proxy,
+                rate_limit=rate_limit,          # 单位统一为字节/秒
+                verify_existing=verify_existing,
+                on_progress=self._on_task_progress,
+            )
+        else:
+            if not out_path:
+                out_path = os.path.join(self.default_dir, suggest_filename(url))
+            if not os.path.splitext(os.path.abspath(out_path))[1] and not os.path.isdir(out_path):
+                # 传目录时按 URL 推断文件名
+                out_path = os.path.join(out_path, suggest_filename(url))
+            try:
+                os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+            except OSError:
+                pass
+            task = DownloadTask(
+                url=url,
+                out_path=out_path,
+                connections=connections or self.default_connections,
+                headers=headers,
+                proxy=proxy,
+                use_system_proxy=use_system_proxy,
+                adaptive=adaptive,
+                rate_limit=rate_limit,
+                sources=extra_sources,
+                verify_sha256=verify_sha256,
+                on_progress=self._on_task_progress,
+            )
         with self._lock:
             self._tasks[task.id] = task
             self._order.append(task.id)
@@ -108,7 +184,10 @@ class TaskManager:
     def pause(self, task_id: str) -> bool:
         with self._lock:
             task = self._tasks.get(task_id)
-        return task.pause() if task else False
+        ok = task.pause() if task else False
+        if ok:
+            self._publish(task.snapshot(), event="paused")
+        return ok
 
     def resume(self, task_id: str) -> bool:
         with self._lock:
@@ -118,12 +197,16 @@ class TaskManager:
         if task.status not in (PAUSED, ERROR):
             return False
         self._launch(task)
+        self._publish(task.snapshot(), event="resumed")
         return True
 
     def cancel(self, task_id: str, delete_file: bool = False) -> bool:
         with self._lock:
             task = self._tasks.get(task_id)
-        return task.cancel(delete_file=delete_file) if task else False
+        ok = task.cancel(delete_file=delete_file) if task else False
+        if ok:
+            self._publish(task.snapshot(), event="canceled")
+        return ok
 
     def remove(self, task_id: str) -> bool:
         """从列表移除（不删文件）。"""
@@ -135,6 +218,7 @@ class TaskManager:
                 self._order.remove(task_id)
         if task.status in ("downloading", "pending"):
             task.cancel(delete_file=False)
+        self._publish(task.snapshot(), event="removed")
         return True
 
     def wait(self, task_id: str, timeout: Optional[float] = None) -> Optional[TaskSnapshot]:

@@ -14,22 +14,32 @@
   POST /v1/downloads/{id}/resume   恢复
   POST /v1/downloads/{id}/cancel   取消
   DELETE /v1/downloads/{id}        移除任务记录
+  GET  /v1/events                  SSE 全量进度流（EventSource 可直接消费）
+  GET  /v1/downloads/{id}/events   SSE 单任务进度流
+  POST /v1/handoff                浏览器下载接管（扩展上报真实请求上下文）
+
+带 CORS 头，浏览器扩展 / 本地网页可直接调用。
 """
 from __future__ import annotations
 
 import json
+import os
+import queue
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from . import config
 from .engine import Fetcher, human_size, human_speed
+from .handoff import (HANDOFF_TOKEN_HEADER, HandoffError, HandoffRegistry,
+                      extension_manifest_hint, parse_handoff)
 from .manager import TaskManager
 from .netutil import resolve_proxy
 
-API_VERSION = "2.0.0"
+API_VERSION = "2.1.0"
 
 SPEC = {
     "name": "via54dl",
@@ -50,8 +60,28 @@ SPEC = {
         {"method": "POST", "path": "/v1/downloads/{id}/resume", "desc": "恢复"},
         {"method": "POST", "path": "/v1/downloads/{id}/cancel", "body": {"delete_file": "bool?"}, "desc": "取消"},
         {"method": "DELETE", "path": "/v1/downloads/{id}", "desc": "移除记录"},
+        {"method": "GET", "path": "/v1/events", "desc": "SSE 进度流（全量任务）"},
+        {"method": "GET", "path": "/v1/downloads/{id}/events", "desc": "SSE 进度流（单任务）"},
+        {"method": "POST", "path": "/v1/handoff", "body": {
+            "url": "string", "filename": "string?", "referer": "string?",
+            "cookie": "string?", "userAgent": "string?", "headers": "object?",
+            "connections": "int?", "size": "int?"}, "desc": "浏览器下载接管"},
+        {"method": "GET", "path": "/v1/handoff", "desc": "扩展接入自检信息"},
     ],
 }
+
+
+class _QuietThreadingHTTPServer(ThreadingHTTPServer):
+    """SSE / 扩展频繁断连属正常现象，仅静音连接类异常，其余照常打印。"""
+
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):  # noqa: D401
+        import sys
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
 
 
 class DownloadHTTPServer:
@@ -67,7 +97,7 @@ class DownloadHTTPServer:
     # -------- 生命周期 --------
     def start(self, background: bool = True) -> Tuple[str, int]:
         handler = _make_handler(self.manager, self.token)
-        self._httpd = ThreadingHTTPServer((self.host, self.port), handler)
+        self._httpd = _QuietThreadingHTTPServer((self.host, self.port), handler)
         self._httpd.daemon_threads = True
         self.port = self._httpd.server_address[1]
         if background:
@@ -91,10 +121,27 @@ class DownloadHTTPServer:
         return f"http://{self.host}:{self.port}"
 
 
+CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, X-API-Token",
+    "Access-Control-Max-Age": "86400",
+}
+
+
+_HANDOFFS = HandoffRegistry()
+
+
 def _make_handler(manager: TaskManager, token: Optional[str]):
     class Handler(BaseHTTPRequestHandler):
         server_version = f"via54dl/{API_VERSION}"
         protocol_version = "HTTP/1.1"
+
+        @property
+        def api_base(self) -> str:
+            """按实际绑定的地址回填，避免 super().__init__ 内即处理请求时属性缺失。"""
+            host, port = self.server.server_address[:2]
+            return f"http://{host}:{port}"
 
         # ---- 工具 ----
         def _send(self, code: int, payload: Any) -> None:
@@ -103,6 +150,8 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            for key, value in CORS_HEADERS.items():
+                self.send_header(key, value)
             self.end_headers()
             try:
                 self.wfile.write(body)
@@ -141,6 +190,13 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
         def log_message(self, fmt: str, *args) -> None:  # 静音
             return
 
+        def handle(self) -> None:
+            # SSE 客户端断开属正常现象，不打印 traceback
+            try:
+                super().handle()
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, OSError):
+                return
+
         # ---- 路由 ----
         def do_GET(self) -> None:  # noqa: N802
             if not self._authorized():
@@ -152,7 +208,9 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
                     "version": API_VERSION,
                     "capabilities": ["multi-connection", "range-segments",
                                      "resume", "adaptive-concurrency",
-                                     "proxy", "rate-limit"],
+                                     "proxy", "rate-limit", "sse-progress",
+                                     "bittorrent", "magnet", "metalink",
+                                     "browser-handoff"],
                     "default_connections": manager.default_connections,
                     "max_connections": config.MAX_CONNECTIONS,
                     "max_concurrent_tasks": manager.max_concurrent,
@@ -163,6 +221,15 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
                 return self._ok(manager.stats())
             if path == "/v1/downloads":
                 return self._ok(manager.list_dicts())
+            if path == "/v1/events":
+                return self._stream_events(None)
+            if path == "/v1/handoff":
+                return self._ok(extension_manifest_hint(self.api_base, token))
+            m = re.fullmatch(r"/v1/downloads/([0-9a-zA-Z_-]+)/events", path)
+            if m:
+                if manager.get(m.group(1)) is None:
+                    return self._err(404, "task not found")
+                return self._stream_events(m.group(1))
             m = re.fullmatch(r"/v1/downloads/([0-9a-zA-Z_-]+)", path)
             if m:
                 snap = manager.get(m.group(1))
@@ -178,6 +245,8 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
                 return self._handle_probe(body)
             if path == "/v1/downloads":
                 return self._handle_create(body)
+            if path == "/v1/handoff":
+                return self._handle_handoff(body)
             m = re.fullmatch(r"/v1/downloads/([0-9a-zA-Z_-]+)/(pause|resume|cancel)", path)
             if m:
                 tid, action = m.group(1), m.group(2)
@@ -197,6 +266,13 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
                     tid, bool(body.get("delete_file")))})
             return self._err(404, f"no route: {path}")
 
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            self.send_response(204)
+            for key, value in CORS_HEADERS.items():
+                self.send_header(key, value)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
         def do_DELETE(self) -> None:  # noqa: N802
             if not self._authorized():
                 return self._err(401, "unauthorized")
@@ -205,6 +281,97 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
             if m:
                 return self._ok({"removed": manager.remove(m.group(1))})
             return self._err(404, f"no route: {path}")
+
+        # ---- 浏览器接管 ----
+        def _handle_handoff(self, body=None) -> None:
+            if body is None:
+                body = self._body() or {}
+            try:
+                req = parse_handoff(body, config.DEFAULT_CONNECTIONS)
+            except HandoffError as exc:
+                return self._err(400, str(exc))
+            key = (req.url, req.filename)
+            existing = _HANDOFFS.check(key)
+            if existing:
+                snap = manager.get(existing)
+                if snap is not None:
+                    data = snap.to_dict()
+                    data["deduped"] = True
+                    return self._ok(data)
+            out_path = os.path.join(manager.default_dir, req.filename)
+            try:
+                snap = manager.submit(
+                    req.url,
+                    out_path=out_path,
+                    connections=req.connections,
+                    headers=req.headers(),
+                    proxy=req.proxy,
+                    use_system_proxy=req.use_system_proxy,
+                )
+            except Exception as exc:  # noqa: BLE001
+                return self._err(500, f"{type(exc).__name__}: {exc}")
+            _HANDOFFS.remember(key, snap.id)
+            data = snap.to_dict()
+            data["deduped"] = False
+            data["handoff"] = req.describe()
+            return self._ok(data)
+
+        # ---- SSE 进度流 ----
+        def _stream_events(self, task_id: Optional[str]) -> None:
+            """EventSource 兼容的进度推送：先补一次全量快照，再增量推送。"""
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-transform")
+                self.send_header("Connection", "close")
+                self.send_header("X-Accel-Buffering", "no")
+                for key, value in CORS_HEADERS.items():
+                    self.send_header(key, value)
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return
+            self.close_connection = True
+
+            def emit(event: str, payload: dict) -> bool:
+                frame = f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                try:
+                    self.wfile.write(frame.encode("utf-8"))
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    return False
+                return True
+
+            sub = manager.subscribe()
+            try:
+                if not emit("hello", {
+                    "type": "hello",
+                    "version": API_VERSION,
+                    "task_id": task_id,
+                    "tasks": ([manager.get(task_id).to_dict()]
+                              if task_id and manager.get(task_id) else manager.list_dicts()),
+                    "stats": manager.stats(),
+                }):
+                    return
+                last_ping = time.time()
+                while True:
+                    try:
+                        ev = sub.get(timeout=1.0)
+                    except queue.Empty:
+                        if time.time() - last_ping >= 15:
+                            last_ping = time.time()
+                            try:
+                                self.wfile.write(b": ping\n\n")
+                                self.wfile.flush()
+                            except (BrokenPipeError, ConnectionResetError, OSError):
+                                return
+                        continue
+                    if task_id and (ev.get("task") or {}).get("id") != task_id:
+                        continue
+                    if not emit(ev.get("event") or "progress", ev):
+                        return
+                    last_ping = time.time()
+            finally:
+                manager.unsubscribe(sub)
 
         # ---- 业务 ----
         def _handle_probe(self, body: Dict[str, Any]) -> None:
@@ -258,6 +425,8 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
                     rate_limit=rate,
                     wait=bool(body.get("wait", False)),
                     timeout=body.get("timeout"),
+                    peer_hint=body.get("peers") or None,
+                    verify_existing=bool(body.get("verify_existing", True)),
                 )
             except Exception as exc:  # noqa: BLE001
                 return self._err(500, f"创建任务失败：{type(exc).__name__}: {exc}")

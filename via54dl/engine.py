@@ -69,6 +69,10 @@ class TaskSnapshot:
     pieces_done: int = 0
     sha256: Optional[str] = None
     sha256_match: Optional[bool] = None
+    # v2.1 扩展：BT 通道
+    protocol: str = "http"
+    peers: int = 0
+    info_hash: Optional[str] = None
 
     @property
     def progress(self) -> float:
@@ -103,6 +107,9 @@ class TaskSnapshot:
             "pieces_done": self.pieces_done,
             "sha256": self.sha256,
             "sha256_match": self.sha256_match,
+            "protocol": self.protocol,
+            "peers": self.peers,
+            "info_hash": self.info_hash,
         }
 
 

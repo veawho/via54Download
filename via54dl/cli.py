@@ -74,6 +74,46 @@ def cmd_download(args) -> int:
     return 0 if final.status == "completed" else 2
 
 
+def cmd_handoff(args) -> int:
+    """模拟浏览器扩展上报：带上会话上下文接管下载。"""
+    from .handoff import parse_handoff
+    body = {
+        "url": args.url,
+        "filename": args.filename or "",
+        "referer": args.referer or "",
+        "cookie": args.cookie or "",
+        "userAgent": args.user_agent or "",
+        "headers": {},
+        "source": "cli",
+    }
+    for h in args.header or []:
+        if ":" in h:
+            k, v = h.split(":", 1)
+            body["headers"][k.strip()] = v.strip()
+    req = parse_handoff(body, args.connections)
+    base = args.dir or os.getcwd()
+    os.makedirs(base, exist_ok=True)
+    out = os.path.join(base, req.filename)
+    mgr = TaskManager(default_dir=base)
+    snap = mgr.submit(req.url, out_path=out, connections=req.connections,
+                      headers=req.headers(), proxy=req.proxy, wait=False)
+    task = mgr._tasks.get(snap.id)  # noqa: SLF001
+    if task:
+        task.set_progress_callback(_progress_printer())
+    final = mgr.wait(snap.id, timeout=args.timeout or None)
+    sys.stdout.write("\r" + " " * 100 + "\r")
+    if final is None:
+        print("任务丢失")
+        return 1
+    print(f"状态: {final.status}")
+    print(f"文件: {final.out_path}")
+    print(f"大小: {human_size(final.total_size)}  用时: {final.elapsed:.1f}s")
+    if final.error:
+        print(f"错误: {final.error}")
+        return 1
+    return 0 if final.status == "completed" else 2
+
+
 def cmd_probe(args) -> int:
     from .engine import Fetcher
     from .netutil import resolve_proxy
@@ -165,6 +205,18 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--no-adaptive", action="store_true", help="关闭自适应并发")
     d.add_argument("--timeout", type=float, help="最大等待秒数")
     d.set_defaults(func=cmd_download)
+
+    h = sub.add_parser("handoff", help="接管浏览器上报的下载（携带 Cookie/Referer/UA）")
+    h.add_argument("url")
+    h.add_argument("--filename", help="建议文件名")
+    h.add_argument("--referer")
+    h.add_argument("--cookie")
+    h.add_argument("-A", "--user-agent")
+    h.add_argument("-H", "--header", action="append", help="附加请求头，可多次")
+    h.add_argument("-d", "--dir", help="保存目录")
+    h.add_argument("-x", "--connections", type=int, default=config.DEFAULT_CONNECTIONS)
+    h.add_argument("--timeout", type=float, help="最大等待秒数")
+    h.set_defaults(func=cmd_handoff)
 
     pr = sub.add_parser("probe", help="探测 URL 是否可分段")
     pr.add_argument("url")

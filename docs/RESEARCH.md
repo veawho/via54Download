@@ -1,3 +1,14 @@
+---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: 6d3ab7e27cafefc034d170a12e50a935_b32f3c22f06b11f1aa8b525400dc9a98
+    ReservedCode1: Cs3JqXIY1wo7183gfEkHIz4YhDY9Oa7y22iNB+kKB2LPfhFi/c8CAEIuCwyBwiKnFDADsmcMcf4CC90+r4DRobBushZE9mBId3ak2Yl45+44eJQN1zXGYSAGxT6ZMqGF8pT89i6rK/A0z4/K7ARBlhictLKPSH1mgD4ELFx1lH89KBLgF9bhY17i584=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: 6d3ab7e27cafefc034d170a12e50a935_b32f3c22f06b11f1aa8b525400dc9a98
+    ReservedCode2: Cs3JqXIY1wo7183gfEkHIz4YhDY9Oa7y22iNB+kKB2LPfhFi/c8CAEIuCwyBwiKnFDADsmcMcf4CC90+r4DRobBushZE9mBId3ak2Yl45+44eJQN1zXGYSAGxT6ZMqGF8pT89i6rK/A0z4/K7ARBlhictLKPSH1mgD4ELFx1lH89KBLgF9bhY17i584=
+---
+
 # 下载器方案对照研究（GitHub / 官方文档 / Reddit / HuggingFace）
 
 研究目的：确定 via54Download 的技术路线与默认参数，避免重复造轮子造错方向。
@@ -122,3 +133,18 @@
 3. **磁盘策略**：尚未实现 falloc / 稀疏预分配策略选择，写放大在机械盘上可能偏高。
 4. **Xet 式去重**：内容定义分块 + CAS 对重复资源（同一模型多版本）收益大，属长期方向。
 5. **进度事件回调**：已有 `on_progress` 钩子，尚缺 SSE / WebSocket 推送。
+*（内容由AI生成，仅供参考）*
+
+## 6. v2.1 实现记录：补齐协议面与推送面
+
+第 5 节列出的三项长期差距已在本版本落地，均为纯标准库实现：
+
+| 差距项 | 处理方式 | 关键取舍 |
+| --- | --- | --- |
+| BT / Metalink | 新增 `bencode` / `metainfo` / `tracker` / `btpeer` / `btengine` / `metalink` 六个模块，按来源类型路由到 `BittorrentTask` 或 `DownloadTask` | 不做 DHT 与 PEX，peer 来源依赖 tracker + 显式 `peers`；BT 只在 piece 级 SHA1 校验，块级不重传校验，避免小文件场景的开销 |
+| SSE 进度推送 | `TaskManager` 内置订阅队列，`/v1/events` 与 `/v1/downloads/{id}/events` 输出 `text/event-stream` | 慢客户端按队列上限丢最旧事件，绝不阻塞下载线程；15 秒心跳注释保活 |
+| 浏览器接管 | `handoff.py` 定义 `browser-handoff/1` 接管协议 + `browser-extension/` MV3 扩展 | 只接管 http/https 直链，blob/data 等浏览器内部协议直接放行；接管失败不取消浏览器下载，失败可回退 |
+
+仍然存在的差距：ed2k 未实现（协议生态已边缘化，优先级低于 BT 打磨）；Xet 式内容去重仍是长期方向；BT 上传侧仅做基本应答，未实现完整 choke 算法与限速。
+
+扩展执笔过程中的两个协议细节值得留档：peer_id 必须严格 20 字节（Azureus 风格前缀 8 字节 + 12 字节随机），长度错误会让 seeder 直接静默丢弃连接；BEP 9 的元数据消息头是 bencode 字典，必须用游标解析出字典闭合位置，手写 `e` 扫描会把整数终止符误判为字典结束。

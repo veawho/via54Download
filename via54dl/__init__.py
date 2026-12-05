@@ -1,4 +1,4 @@
-"""via54Download —— 面向 Agent 控制的多连接下载引擎。
+﻿"""via54Download —— 面向 Agent 控制的多连接下载引擎。
 
 定位：一个零第三方依赖的 HTTP/HTTPS 下载核心，天然可被任意 Agent 通过
 HTTP REST 或 MCP（stdio JSON-RPC）直接调用；默认开启自适应多连接，
@@ -6,12 +6,15 @@ HTTP REST 或 MCP（stdio JSON-RPC）直接调用；默认开启自适应多连�
 到低并发，避免 TCP 窗口争用导致的吞吐下降。
 """
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 from .engine import (CANCELED, COMPLETED, DOWNLOADING, ERROR, PAUSED, PENDING,
                      DownloadTask, Fetcher, TaskSnapshot, human_size,
                      human_speed, suggest_filename)
+from .btengine import BittorrentTask, is_torrent_source
+from .handoff import HandoffRequest, parse_handoff
 from .manager import TaskManager
+from .metalink import load_metalink, parse_metalink
 
 __all__ = [
     "__version__",
@@ -28,4 +31,10 @@ __all__ = [
     "COMPLETED",
     "ERROR",
     "CANCELED",
+    "BittorrentTask",
+    "is_torrent_source",
+    "HandoffRequest",
+    "parse_handoff",
+    "load_metalink",
+    "parse_metalink",
 ]

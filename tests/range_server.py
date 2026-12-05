@@ -12,6 +12,13 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+
+try:  # 复用控制面的静音服务器，避免测试输出被断连 traceback 污染
+    from via54dl.api_server import _QuietThreadingHTTPServer as _Srv
+    ServerClass = _Srv
+except Exception:  # pragma: no cover
+    ServerClass = ThreadingHTTPServer
+
 STATE = {
     "data": b"",
     "sha256": "",
@@ -139,7 +146,7 @@ def main() -> None:
 
     build_data(args.size)
     STATE["limit"] = args.limit
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    srv = ServerClass(("127.0.0.1", args.port), Handler)
     srv.daemon_threads = True
     print(f"test server 127.0.0.1:{args.port} size={args.size} "
           f"limit={args.limit}B/s sha256={STATE['sha256'][:16]}...")

@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>via54dl 接管设置</title>
+  <style>
+    body { font: 13px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif; margin: 20px; width: 420px; color: #222; }
+    h1 { font-size: 15px; margin: 0 0 4px; }
+    p.hint { color: #666; margin: 0 0 16px; }
+    label { display: block; margin: 10px 0 4px; font-weight: 600; }
+    input[type="text"], input[type="password"], input[type="number"] { width: 100%; padding: 6px; box-sizing: border-box; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .row input[type="checkbox"] { width: auto; }
+    button { margin-top: 14px; padding: 7px 14px; cursor: pointer; }
+    #msg { margin-top: 10px; color: #2d7f37; }
+    #msg.err { color: #c0392b; }
+    code { background: #f3f3f3; padding: 1px 4px; }
+  </style>
+</head>
+<body>
+  <h1>via54dl 下载接管</h1>
+  <p class="hint">先在命令行启动控制面：<code>via54dl serve</code></p>
+
+  <div class="row">
+    <input type="checkbox" id="enabled" />
+    <label for="enabled" style="margin:0">启用接管</label>
+  </div>
+
+  <label for="apiBase">控制面地址</label>
+  <input type="text" id="apiBase" placeholder="http://127.0.0.1:8770" />
+
+  <label for="token">API Token（未启用鉴权可留空）</label>
+  <input type="password" id="token" placeholder="可选" />
+
+  <label for="minSizeMB">最小接管体积（MB）</label>
+  <input type="number" id="minSizeMB" min="0" step="0.5" />
+
+  <label for="skipExtensions">不接管的扩展名（逗号分隔）</label>
+  <input type="text" id="skipExtensions" placeholder="torrent, crx" />
+
+  <div class="row" style="margin-top:10px">
+    <input type="checkbox" id="autoErase" />
+    <label for="autoErase" style="margin:0">接管后删除浏览器原下载记录</label>
+  </div>
+  <div class="row">
+    <input type="checkbox" id="notify" />
+    <label for="notify" style="margin:0">接管成功时弹通知</label>
+  </div>
+
+  <button id="save">保存</button>
+  <button id="test">连接测试</button>
+  <div id="msg"></div>
+
+  <script src="options.js"></script>
+</body>
+</html>
