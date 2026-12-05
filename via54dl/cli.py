@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import sys
 import time
 
-from . import config
+from . import __version__, config
 from .engine import human_size, human_speed, suggest_filename
 from .manager import TaskManager
 
@@ -234,6 +235,9 @@ def cmd_bench(args) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="via54dl", description="via54dl 多连接下载引擎")
+    p.add_argument("-V", "--version", action="version",
+                   version="via54Download %s (Python %s, %s)"
+                           % (__version__, platform.python_version(), platform.platform()))
     sub = p.add_subparsers(dest="cmd", required=True)
 
     d = sub.add_parser("download", help="下载一个 URL")
@@ -297,7 +301,21 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _configure_stdio() -> None:
+    """统一 stdout/stderr 为 UTF-8，避免 Windows 控制台或重定向时中文乱码/报错。"""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def main(argv=None) -> int:
+    _configure_stdio()
     args = build_parser().parse_args(argv)
     return args.func(args)
 

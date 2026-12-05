@@ -215,5 +215,32 @@ v2.1 遗留的“上传侧只做基本应答、无 PEX/DHT、无磁盘策略选�
 2. 进程级冒烟脚本从临时脚本转正为 `tests/e2e_smoke.py`：真实拉起 `python -m via54dl serve` 子进程，依次验证 `/health`、`/openapi.json`（OpenAPI 3.0.3）、全局 SSE 与任务 SSE 首帧、HTTP 下载 SHA256、BT 下载 SHA256、handoff 自检与接管、`/v1/stats`、MCP stdio `initialize/tools/list/tools/call`、以及 `cancel(delete_file)` 的产物清理。
 3. 最终基线：`Ran 76 tests` + `ALL PASS`（e2e），`ResourceWarning` 归零；CLI 侧 `via54dl download` 的 HTTP 与 BT 路径各自端到端校验 SHA256 一致。
 
+## 10. v2.4 实现记录：跨平台打包与分发
 
+### 目标形态与依据
 
+| 候选 | 结论 | 依据 |
+| --- | --- | --- |
+| wheel（PEP 427） | 采用，主发布形态 | 纯标准库实现 → 可打 `py3-none-any` 通用包，Windows/Linux/macOS 共用一份产物；`console_scripts` 直接生成 `via54dl` 命令 |
+| sdist | 采用 | 便于离线/审计环境自行构建，`pip install <tar.gz>` 即可 |
+| zipapp（PEP 441） | 采用 | 单文件、零构建依赖、约 100 KB；只需目标机有 Python 3.9+，不受 glibc/CPU 架构限制；带 shebang 后 `./via54dl.pyz` 可直接执行 |
+| PyInstaller onefile | 采用，按平台各构建一份 | 免 Python 交付；但 PyInstaller 把 bootloader 与解释器绑定到**构建机**，不支持交叉编译，故只能「每平台各自构建」 |
+| Nuitka / cx_Freeze | 不用 | 同样需要目标平台工具链（Linux 需交叉 gcc + 目标 glibc，macOS 需 SDK 与签名） |
+| Docker 容器镜像 | 暂不做 | 本项目是单进程 CLI/服务，容器收益低；用户要求的是桌面三平台可用 |
+
+### 关键工程决策
+
+1. **通用包 + 平台二进制双轨**：`scripts/build_release.py` 产出 wheel / sdist / zipapp 三个跨平台通用产物，`--binary` 追加当前平台免 Python 可执行；`scripts/verify_release.py` 做发布前自检（版本一致性、`py3-none-any`、entry_points、模块完整性、zipapp 可执行性）。
+2. **交叉编译交给 CI**：`.github/workflows/release.yml` 用 `windows-latest` / `ubuntu-latest` / `macos-13` / `macos-14` 四个 runner 各自构建原生可执行，tag `v*` 时汇总发布；这是在不具备多台物理机的前提下唯一可靠的「三平台真产物」路径。
+3. **CLI 兼容打包环境**：新增 `-V/--version`，并在 `main()` 前把 stdout/stderr 统一 `reconfigure(encoding="utf-8", errors="replace")`，避免 Windows 控制台 cp936 下中文进度条抛 `UnicodeEncodeError`。
+4. **安装脚本分离关注点**：`scripts/install.sh` 装到 `~/.local/bin`，`scripts/install.ps1` 装到 `%LOCALAPPDATA%\Programs\via54dl` 且**默认不改 PATH**（需显式 `-AddToPath`），符合「配置变更需显式授权」的约束。
+
+### 本机实测（Windows 11 / Python 3.11.8 / PyInstaller 6.22.3）
+
+| 产物 | 体积 | 冷启动 `--version` 耗时 |
+| --- | --- | --- |
+| `via54dl-2.4.0-windows-x86_64.exe`（onefile） | 约 8.0 MB | 1.2–2.0 s（首次含解压临时目录） |
+| `via54dl-2.4.0.pyz` | 约 97 KB | 0.27 s |
+| `via54download-2.4.0-py3-none-any.whl` | 约 107 KB | 取决于解释器启动 |
+
+功能验证（打包后二进制）：`download` 真实 HTTP 下载 SHA256 一致；`serve` 的 `/health` 返回全部 20 项能力；`mcp` 的 `initialize` / `tools/list` 返回 9 个工具；`--version` 正确输出。启动时延敏感场景建议 `--onedir`（`python scripts/build_binary.py --onedir`）。

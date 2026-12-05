@@ -39,7 +39,7 @@ from .handoff import (HANDOFF_TOKEN_HEADER, HandoffError, HandoffRegistry,
 from .manager import TaskManager
 from .netutil import resolve_proxy
 
-API_VERSION = "2.3.0"
+API_VERSION = "2.4.0"
 
 CAPABILITIES = [
     "multi-connection", "range-segments", "resume", "adaptive-concurrency",

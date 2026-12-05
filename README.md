@@ -171,6 +171,72 @@ BT 相关入参在三处入口保持一致（`REST` / `MCP` / `CLI`）：`peers`
 eD2K 运行期指标（`TaskSnapshot.adaptive`）：`file_hash`、`filename`、`blocks_total`、`blocks_done`、`block_size`、`parts_total`、`peers_known`、`peers_active`、`sources_from_server`、`servers_configured`、`hash_progress`、`verifying`、`state_file`；`sources` 里每台服务器与失败 peer 各占一条（`ok` / `error`）。入参同为三端一致：`servers`（`--ed2k-server`，可重复），`out_path` / `--out` 同样是**保存目录**。
 
 
+## 打包与跨平台分发
+
+项目零第三方运行时依赖，因此可以同时交付「通用包」和「免 Python 单文件可执行」两类形态：
+
+| 形态 | 产物 | 适用平台 | 是否需 Python | 获取方式 |
+| --- | --- | --- | --- | --- |
+| 通用 wheel | `via54download-<ver>-py3-none-any.whl` | Windows / Linux / macOS | 需要 3.9+ | `pip install <whl>`，装完即得 `via54dl` 命令 |
+| 源码包 | `via54download-<ver>.tar.gz` | 三平台 | 需要 3.9+ | `pip install <tar.gz>`（可离线构建） |
+| 单文件 zipapp | `via54dl-<ver>.pyz` | 三平台 | 需要 3.9+ | `python via54dl.pyz <子命令>`；Linux/macOS 可 `chmod +x` 后直接 `./via54dl.pyz` |
+| 平台二进制 | `via54dl-<ver>-windows-x86_64.exe`<br>`via54dl-<ver>-linux-x86_64`<br>`via54dl-<ver>-macos-arm64` / `-macos-x86_64` | 对应平台 | 否 | 下载后直接运行，或用安装脚本登记 |
+
+### 本地构建
+
+```bash
+# 通用包：wheel + sdist + zipapp（一次构建，三平台通用）
+python scripts/build_release.py --clean
+
+# 追加当前平台的免 Python 单文件可执行（需 pip install pyinstaller）
+python scripts/build_release.py --clean --binary
+
+# 发布前自检：版本一致性、wheel 通用性、入口点、zipapp 可执行性
+python scripts/verify_release.py
+```
+
+产物统一落在 `dist/`，并生成 `SHA256SUMS.txt`。
+
+### 安装
+
+Windows（默认装到 `%LOCALAPPDATA%\Programs\via54dl`）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+# 可选：把安装目录追加到当前用户 PATH
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -AddToPath
+```
+
+Linux / macOS（默认装到 `~/.local/bin/via54dl`）：
+
+```bash
+sh scripts/install.sh                       # 自动挑选同目录下的平台二进制或 pyz
+sh scripts/install.sh dist/via54dl-2.4.0-linux-x86_64 ~/.local/bin
+```
+
+三平台通用的免安装方式（只需 Python）：
+
+```bash
+pip install dist/via54download-2.4.0-py3-none-any.whl
+via54dl --version
+```
+
+### 自动化发布
+
+`.github/workflows/release.yml` 提供三平台矩阵：
+
+- `universal`：Ubuntu 上构建 wheel / sdist / zipapp 并自检；
+- `binary`：`windows-latest`、`ubuntu-latest`、`macos-13`（Intel）、`macos-14`（Apple Silicon）各自构建原生单文件可执行；
+- `publish`：推送 `v*` tag 时汇总全部产物，附 `SHA256SUMS.txt` 发 GitHub Release。
+
+### 已知约束
+
+- PyInstaller **不支持交叉编译**：Linux / macOS 的免 Python 可执行必须在对应平台（或上面的 CI）上构建；本机只能产出 Windows `.exe`。
+- Linux 二进制依赖构建机 glibc（CI 为 Ubuntu latest，约 2.35+）；需要在更老发行版运行时应改用 `pyz` 或 wheel。
+- macOS 二进制未签名/未公证，首次运行需在「系统设置 → 隐私与安全性」放行，或 `xattr -d com.apple.quarantine`。
+- `--onefile` 首次启动会解压到临时目录（约 1 秒开销）；对启动时延敏感可用 `--onedir`（`python scripts/build_binary.py --onedir`）。
+- 二进制与 zipapp 包含全部功能入口（`download` / `handoff` / `probe` / `serve` / `mcp` / `bench`）；浏览器扩展 `browser-extension/` 不打包进二进制，仍按下方说明单独加载。
+
 ## 测试
 
 ```bash

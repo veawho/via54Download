@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
+from pathlib import Path
 from typing import Deque, Optional, Tuple
 
 from . import config
@@ -79,3 +80,23 @@ class RateLimiter:
             delay = self._next_at - now
         if delay > 0:
             time.sleep(min(delay, 0.5))
+
+
+def remove_with_retry(path: str, attempts: int = 25, delay: float = 0.08) -> bool:
+    """删除文件，句柄释放滞后时短暂重试；返回目标是否已不存在。
+
+    Windows 上下载线程刚退出时文件句柄可能仍被系统短暂持有，
+    单次删除失败会造成「取消了但文件还在」，因此这里做重试。
+    """
+    target = Path(path)
+    for i in range(max(1, attempts)):
+        try:
+            if not target.exists():
+                return True
+            target.unlink()
+            return True
+        except OSError:
+            if i + 1 >= attempts:
+                return not target.exists()
+            time.sleep(delay)
+    return not target.exists()

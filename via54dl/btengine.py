@@ -24,6 +24,7 @@ from .engine import (CANCELED, COMPLETED, DOWNLOADING, ERROR, PAUSED, PENDING,
 from .metainfo import (Magnet, Metainfo, MetainfoError, metainfo_from_info_bytes,
                        parse_magnet, parse_torrent)
 from .tracker import TrackerClient, make_peer_id, parse_peer_arg
+from .util import remove_with_retry
 from .dht import find_peers_via_dht
 
 class BtError(RuntimeError):
@@ -296,17 +297,19 @@ class BittorrentTask:
         return self.status
 
     def _remove_output(self) -> None:
-        try:
-            if os.path.isdir(self.out_path):
-                for name in os.listdir(self.out_path):
-                    path = os.path.join(self.out_path, name)
-                    if os.path.isfile(path):
-                        os.remove(path)
-                os.rmdir(self.out_path)
-            elif os.path.isfile(self.out_path):
-                os.remove(self.out_path)
-        except OSError:
-            pass
+        """删除输出（BT 可能落在目录）；句柄滞后时重试，仍失败则保留文件。"""
+        target = self.out_path
+        if os.path.isdir(target):
+            for name in os.listdir(target):
+                path = os.path.join(target, name)
+                if os.path.isfile(path):
+                    remove_with_retry(path)
+            try:
+                os.rmdir(target)
+            except OSError:
+                pass
+        elif os.path.isfile(target):
+            remove_with_retry(target)
 
     # ---------------- 主流程 ----------------
     def _run_guarded(self) -> None:

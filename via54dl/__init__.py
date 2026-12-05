@@ -6,7 +6,7 @@ HTTP REST 或 MCP（stdio JSON-RPC）直接调用；默认开启自适应多连�
 到低并发，避免 TCP 窗口争用导致的吞吐下降。
 """
 
-__version__ = "2.3.0"
+__version__ = "2.4.0"
 
 from .engine import (CANCELED, COMPLETED, DOWNLOADING, ERROR, PAUSED, PENDING,
                      DownloadTask, Fetcher, TaskSnapshot, human_size,

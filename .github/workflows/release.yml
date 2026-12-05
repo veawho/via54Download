@@ -1,0 +1,91 @@
+name: release
+
+# 三平台发布流水线：
+#   * universal        通用 wheel + sdist + 单文件 zipapp（一次构建，三平台通用）
+#   * binary[windows]  免 Python 单文件 exe
+#   * binary[linux]    免 Python 单文件可执行（built on ubuntu-latest，要求 glibc 2.31+ 目标机）
+#   * binary[macos]    Intel(x86_64) 与 Apple Silicon(arm64) 两个可执行
+# 打 tag（v*）时自动汇总为 GitHub Release 并附 SHA256SUMS.txt。
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  universal:
+    name: 通用包（wheel / sdist / zipapp）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 构建
+        run: python scripts/build_release.py --clean
+      - name: 自检
+        run: python scripts/verify_release.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: universal
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/*.pyz
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  binary:
+    name: 免 Python 可执行（${{ matrix.label }}）
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows-x86_64
+          - os: ubuntu-latest
+            label: linux-x86_64
+          - os: macos-13
+            label: macos-x86_64
+          - os: macos-14
+            label: macos-arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 安装 PyInstaller
+        run: python -m pip install --upgrade pip pyinstaller
+      - name: 构建单文件可执行
+        run: python scripts/build_binary.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.label }}
+          path: dist/via54dl-*-${{ matrix.label }}*
+          if-no-files-found: error
+
+  publish:
+    name: 发布 GitHub Release
+    needs: [universal, binary]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: 汇总产物与校验和
+        run: |
+          mkdir -p release
+          find artifacts -type f \
+            \( -name '*.whl' -o -name '*.tar.gz' -o -name '*.pyz' -o -name 'via54dl-*' \) \
+            -exec cp -v {} release/ \;
+          cd release && sha256sum * > SHA256SUMS.txt && ls -l
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true

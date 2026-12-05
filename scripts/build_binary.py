@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""PyInstaller 打包入口：把 via54Download 打成**当前平台**的免 Python 单文件可执行。
+
+PyInstaller 不支持交叉编译，所以：
+  * Windows 上产出 .exe
+  * Linux 上产出无扩展名可执行（需 glibc 环境，建议在目标发行版或 CI 容器内构建）
+  * macOS 上产出可执行（若同时装了 pyinstaller，可做 ad-hoc 签名/公证）
+
+用法::
+
+    python scripts/build_binary.py            # 单文件（onefile），输出到 dist/
+    python scripts/build_binary.py --onedir    # 目录形式，启动更快
+"""
+from __future__ import annotations
+
+import argparse
+import platform
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DIST = ROOT / "dist"
+ENTRY = Path(__file__).resolve().parent / "cli_entry.py"
+
+
+def read_version() -> str:
+    import re
+    text = (ROOT / "via54dl" / "__init__.py").read_text(encoding="utf-8")
+    match = re.search(r'__version__\s*=\s*"([^"]+)"', text)
+    if not match:
+        raise SystemExit("无法从 via54dl/__init__.py 解析 __version__")
+    return match.group(1)
+
+
+def platform_tag() -> tuple[str, str]:
+    system = platform.system().lower()
+    name = {"windows": "windows", "linux": "linux", "darwin": "macos"}.get(system, system)
+    machine = platform.machine().lower()
+    arch = {"amd64": "x86_64", "x86_64": "x86_64", "arm64": "arm64",
+            "aarch64": "aarch64", "i386": "x86", "i686": "x86"}.get(machine, machine or "unknown")
+    if arch.startswith("arm64"):  # macOS 统一叫 arm64，Linux 叫 aarch64
+        arch = "arm64" if name == "macos" else "aarch64"
+    return name, arch
+
+
+def build(dist_dir: Path | None = None, onefile: bool = True) -> Path | None:
+    dist_dir = Path(dist_dir or DIST).resolve()
+    dist_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        import PyInstaller.__main__ as pyinstaller_main
+    except ImportError:
+        print("未安装 PyInstaller，跳过二进制构建。安装方式：pip install pyinstaller",
+              file=sys.stderr)
+        return None
+
+    version = read_version()
+    platform_name, arch = platform_tag()
+    exe_suffix = ".exe" if platform_name == "windows" else ""
+    work = Path(tempfile.mkdtemp(prefix="via54dl-pyinstaller-"))
+    try:
+        args = [
+            str(ENTRY),
+            "--name", "via54dl",
+            "--distpath", str(work / "dist"),
+            "--workpath", str(work / "build"),
+            "--specpath", str(work),
+            "--paths", str(ROOT),
+            "--collect-submodules", "via54dl",
+            "--console",
+            "--noconfirm",
+            "--clean",
+            "--onefile" if onefile else "--onedir",
+        ]
+        pyinstaller_main.run(args)
+        produced = work / "dist" / f"via54dl{exe_suffix}"
+        if not produced.exists():
+            raise SystemExit(f"PyInstaller 未生成预期产物：{produced}")
+        target = dist_dir / f"via54dl-{version}-{platform_name}-{arch}{exe_suffix}"
+        shutil.copy2(produced, target)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    print(f"已生成免 Python 可执行：{target}")
+    return target
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="构建当前平台的 via54Download 单文件可执行")
+    parser.add_argument("--onedir", action="store_true", help="使用目录模式而非单文件")
+    parser.add_argument("--out", default=str(DIST), help="输出目录，默认 dist/")
+    args = parser.parse_args(argv)
+    build(Path(args.out), onefile=not args.onedir)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

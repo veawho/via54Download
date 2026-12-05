@@ -30,7 +30,7 @@ from .httpclient import (DownloadError, FatalHTTPError, Fetcher, ProbeInfo,
 from .netutil import ProxySpec, resolve_proxy
 from .pieces import PieceMap
 from .sources import Source, SourcePool
-from .util import RateLimiter, SpeedMeter, human_size, human_speed
+from .util import RateLimiter, SpeedMeter, human_size, human_speed, remove_with_retry
 
 # ---------------- 任务状态 ----------------
 PENDING = "pending"
@@ -260,6 +260,8 @@ class DownloadTask:
         self._fatal: Optional[str] = None
         self._need_single = False
         self._last_throttle_status: int = 0
+        # 取消时要求清理产物；若取消瞬间线程尚未退出，由线程收尾时补删
+        self._delete_on_cancel = False
 
     # ---------------- 生命周期 ----------------
     def set_progress_callback(
@@ -328,26 +330,26 @@ class DownloadTask:
                 self._gate.stop()
             self.status = CANCELED
             self._t_end = time.time()
+            self._delete_on_cancel = bool(delete_file and self.out_path)
         self._close_fetchers()
         # 等下载线程收尾释放文件句柄，避免 Windows 下删除被占用
         thread = self._thread
+        still_running = False
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(3.0)
+            still_running = thread.is_alive()
+        # supervisor 也可能在同一时刻落盘控制文件，先等它退出再删，避免文件被重建
+        sup = self._supervisor
+        if sup is not None and sup.is_alive() and sup is not threading.current_thread():
+            sup.join(2.0)
         if self.status == CANCELED:
             self.close()      # 兜底：线程未在窗口内收尾时由调用方释放句柄
         self._save_control()
-        if delete_file and self.out_path:
-            try:
-                if os.path.isfile(self.out_path):
-                    os.remove(self.out_path)
-            except OSError:
-                pass
-            ctl = self.ctl_path
-            try:
-                if os.path.isfile(ctl):
-                    os.remove(ctl)
-            except OSError:
-                pass
+        if self._delete_on_cancel:
+            remove_with_retry(self.out_path)
+            remove_with_retry(self.ctl_path)
+            if not still_running:
+                self._delete_on_cancel = False   # 已彻底收尾，无需线程补删
         return self.status
 
     # ---------------- 主流程 ----------------
@@ -369,8 +371,18 @@ class DownloadTask:
             # 终态/暂停态下由任务自行释放句柄，防止长期持有文件
             if self._writer is not None and self.status != DOWNLOADING:
                 self.close()
+            # 取消时线程若晚于 cancel() 的等待窗口退出，由收尾阶段补删产物
+            if self._stop.is_set() and self._delete_on_cancel:
+                self.close()
+                if self.out_path:
+                    remove_with_retry(self.out_path)
+                if self.ctl_path:
+                    remove_with_retry(self.ctl_path)
+                self._delete_on_cancel = False
 
     def _run(self) -> None:
+        if self._stop.is_set():
+            return
         proxy = self.proxy_spec
 
         # 1) 探测主源
@@ -380,6 +392,8 @@ class DownloadTask:
         finally:
             primary_fetcher.close()
         self._apply_probe(info)
+        if self._stop.is_set():
+            return
 
         # 2) 单连接退化路径
         if not info.range_supported or not self.total_size or self.total_size < config.MIN_SPLIT_SIZE:
@@ -406,6 +420,8 @@ class DownloadTask:
             return
 
         # 5) 目标文件（续传/重跑时先释放旧句柄）
+        if self._stop.is_set():
+            return
         if self._writer is not None:
             self._writer.close()
             self._writer = None
@@ -485,6 +501,8 @@ class DownloadTask:
 
     # ---------------- 单连接 ----------------
     def _run_single(self, proxy: Optional[ProxySpec]) -> None:
+        if self._stop.is_set():
+            return
         fetcher = Fetcher(self.url, self.headers, proxy)
         writer = _FileWriter(self.out_path, None)
         self._writer = writer
@@ -730,6 +748,11 @@ class DownloadTask:
         }
 
     def _save_control(self) -> None:
+        # 任务一旦置位停机标志（取消/关闭）就不再落盘控制文件，
+        # 否则收尾阶段的写入会与 cancel(delete_file=True) 的清理互相抢占，
+        # 表现为「取消并删除后 .via54ctl 又出现」。暂停不走该分支，断点文件照常保留。
+        if self._stop.is_set():
+            return
         if self._pieces is None or self.total_size is None:
             return
         try:

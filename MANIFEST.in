@@ -1,0 +1,10 @@
+include README.md
+include LICENSE
+include requirements.txt
+include pyproject.toml
+recursive-include via54dl *.py
+recursive-include scripts *.py *.sh *.ps1
+recursive-include docs *.md
+recursive-include tests *.py
+recursive-include browser-extension *
+global-exclude __pycache__ *.py[cod] *.pyo

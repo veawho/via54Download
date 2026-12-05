@@ -28,6 +28,7 @@ from .ed2klink import (BLOCK_SIZE, Ed2kError, Ed2kFile, ed2k_hash_file,
                        is_ed2k_source, parse_ed2k_link, part_count, part_offset,
                        part_size)
 from .ed2kproto import Ed2kProtoError, PeerConnection, ServerClient, make_user_hash
+from .util import remove_with_retry
 from .engine import (CANCELED, COMPLETED, DOWNLOADING, ERROR, PAUSED, PENDING,
                      TaskSnapshot, _FileWriter)
 
@@ -170,11 +171,8 @@ class Ed2kTask:
 
     def _remove_output(self) -> None:
         for path in (self.out_path, self._state_path()):
-            try:
-                if path and os.path.isfile(path):
-                    os.remove(path)
-            except OSError:
-                pass
+            if path:
+                remove_with_retry(path)
 
     def close(self) -> None:
         writer, self._writer = self._writer, None
