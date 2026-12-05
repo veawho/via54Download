@@ -39,7 +39,16 @@ from .handoff import (HANDOFF_TOKEN_HEADER, HandoffError, HandoffRegistry,
 from .manager import TaskManager
 from .netutil import resolve_proxy
 
-API_VERSION = "2.2.0"
+API_VERSION = "2.3.0"
+
+CAPABILITIES = [
+    "multi-connection", "range-segments", "resume", "adaptive-concurrency",
+    "proxy", "rate-limit", "sse-progress",
+    "bittorrent", "magnet", "metalink",
+    "browser-handoff", "bt-upload", "bt-seeding", "bt-pex", "bt-dht",
+    "bt-sparse-files",
+    "ed2k", "edonkey2000", "ed2k-resume", "ed2k-multi-source",
+]
 
 SPEC = {
     "name": "via54dl",
@@ -261,12 +270,7 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
                 return self._ok({
                     "engine": "via54dl",
                     "version": API_VERSION,
-                    "capabilities": ["multi-connection", "range-segments",
-                                     "resume", "adaptive-concurrency",
-                                     "proxy", "rate-limit", "sse-progress",
-                                     "bittorrent", "magnet", "metalink",
-                                     "browser-handoff", "bt-upload", "bt-seeding",
-                                     "bt-pex", "bt-dht", "bt-sparse-files"],
+                    "capabilities": CAPABILITIES,
                     "default_connections": manager.default_connections,
                     "max_connections": config.MAX_CONNECTIONS,
                     "max_concurrent_tasks": manager.max_concurrent,
@@ -487,6 +491,7 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
                     use_dht=body.get("use_dht"),
                     upload_rate=body.get("upload_rate"),
                     upload_enabled=body.get("upload_enabled"),
+                    ed2k_servers=body.get("servers") or body.get("ed2k_servers") or None,
                 )
             except Exception as exc:  # noqa: BLE001
                 return self._err(500, f"创建任务失败：{type(exc).__name__}: {exc}")

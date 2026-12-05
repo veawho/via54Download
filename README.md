@@ -20,6 +20,7 @@ AIGC:
 - 代理（系统代理 / HTTP CONNECT / SOCKS5）、全局限速、SHA256 校验
 - Metalink（`.meta4` / `.metalink`）多镜像聚合 + 官方校验和自动核对
 - BitTorrent / Magnet：种子与磁力链接、DHT 之外的 tracker + 显式 peer、ut_metadata 元数据交换、piece SHA1 校验
+- eD2K / eDonkey2000：`ed2k://|file|...` 链接、服务器取源 + 客户端对客户端分块下载、纯 Python MD4 校验、块级断点续传
 - 进度推送：SSE（`text/event-stream`）全局流与单任务流，agent 无需轮询
 - 浏览器接管：MV3 扩展把浏览器下载交给引擎，自动携带 Cookie / Referer / UA
 - 可被任何 agent 控制：REST（带 Token 鉴权）+ MCP stdio 9 个工具
@@ -43,6 +44,11 @@ python -m via54dl download "magnet:?xt=urn:btih:..." -d ./downloads \
 
 # 只下载不上传（做干净的 leecher）
 python -m via54dl download "magnet:?xt=urn:btih:..." -d ./downloads --no-upload
+
+# eD2K 链接：从内置源或指定服务器列表找源
+python -m via54dl download "ed2k://|file|big.iso|1234567890|0123...|/" -d ./downloads
+python -m via54dl download "ed2k://|file|big.iso|1234567890|0123...|/" -d ./downloads \
+  --ed2k-server 176.103.221.103:7111 --ed2k-server ed2k://|server|45.82.80.155|4232|/
 
 # 接管浏览器上报的下载（附带 Cookie/Referer/UA）
 python -m via54dl handoff https://example.com/a.zip --cookie "S=xxx" --referer https://site/
@@ -89,7 +95,7 @@ print(snap.status, snap.downloaded, snap.total_size, snap.speed)
 | POST | `/v1/handoff` | 浏览器扩展接管入口（携带 Cookie/Referer/UA） |
 | GET | `/v1/handoff` | 扩展接入自检（控制面地址、Token 头、事件地址） |
 
-`POST /v1/downloads` 的 `url` 支持 http(s)、`.torrent`、`magnet:`、`.meta4/.metalink` 四类来源；BT 任务额外接受 `peers`（`ip:port` 列表）与 `verify_existing`。
+`POST /v1/downloads` 的 `url` 支持 http(s)、`.torrent`、`magnet:`、`.meta4/.metalink`、`ed2k://|file|...` 五类来源；BT 任务额外接受 `peers`（`ip:port` 列表）与 `verify_existing`；eD2K 任务额外接受 `servers`（服务器 `host:port` 或 `ed2k://|server|...` 列表），`out` 语义同为保存目录。
 
 SSE 事件帧格式：`event: progress|paused|resumed|canceled|removed` + `data: {task, stats}`，15 秒无事件发送注释心跳 `: ping`。
 
@@ -114,6 +120,7 @@ SSE 事件帧格式：`event: progress|paused|resumed|canceled|removed` + `data:
 9. **可做种、可上传**：默认对 peer 无条件 `UNCHOKE`，收到 `REQUEST` 直接读本地分片回 `PIECE`（限速可选），下载完成后按 `seed_time` 继续保活做种，状态保持 `completed` 不污染终态语义。
 10. **PEX + DHT 双兜底找 peer**：`ut_pex` 双向交换（对端上报的 peer 直接补给 worker 池），tracker 与手工 peer 全空时才动用 BEP5 DHT，避免无谓 UDP 探测。
 11. **稀疏占位可关**：`BT_SPARSE_FILES=true` 用 `truncate` 稀疏占位；置 false 则真实写满，适合需要校验磁盘空间的场景。
+12. **eD2K 用块级调度复用同一写入器**：180 KB 块（最后一块可变长）落在 `_FileWriter.write_at` 上，块完成即刻写 `.ed2k.state`，崩溃后续传只补未完成块；服务器只负责给源，实际数据走客户端对客户端 `CLI_REQUEST_PARTS`，每块收齐后用纯 Python MD4 对整文件做一次终局校验，不匹配直接判 `error` 且清空 done 列表；取源侧收到首个 `SRV_FOUND_SOURCES` 后只保留 0.4 s 空闲窗口（`select` 探测可读性），不会把 `ED2K_SERVER_TIMEOUT` 整段白等掉。
 
 
 更多对照研究与实测数据见 [docs/RESEARCH.md](docs/RESEARCH.md)。
@@ -147,25 +154,36 @@ SSE 事件帧格式：`event: progress|paused|resumed|canceled|removed` + `data:
 | `BT_DHT_TIMEOUT` | 12 s | 单次 DHT 查询总预算 |
 | `BT_DHT_QUERY_TIMEOUT` | 4 s | 单条 KRPC 超时 |
 | `BT_DHT_BOOTSTRAP` | 4 个公共节点 | DHT 引导节点列表 |
+| `ED2K_MAX_PEERS` | 16 | eD2K 最大 peer 连接数 |
+| `ED2K_PEER_TIMEOUT` | 20 s | peer 读超时 |
+| `ED2K_SERVER_TIMEOUT` | 10 s | 服务器登录与取源超时 |
+| `ED2K_STALL_TIMEOUT` | 45 s | 全局停滞判定 |
+| `ED2K_SOURCE_ROUNDS` | 3 | 向服务器重新取源的最大轮数 |
+| `ED2K_MAX_SOURCES` | 200 | 源列表上限 |
+| `ED2K_STATE_INTERVAL` | 2 s | 断点状态落盘最小间隔 |
+| `ED2K_LISTEN_PORT` | 4662 | 向服务器通告的客户端端口 |
+| `ED2K_SERVERS` | 空 | 默认服务器列表（`host:port` 或 `ed2k://|server|...`） |
 
 BT 运行期指标（`TaskSnapshot.adaptive`）：`seeding`、`seed_remaining`、`uploaded`、`served_requests`、`upload_enabled`、`upload_rate`、`max_peers`、`pex_peers`、`dht_enabled`。
 
 BT 相关入参在三处入口保持一致（`REST` / `MCP` / `CLI`）：`peers`（`--peer`）、`seed_time`（`--seed-time`）、`upload_rate`（`--upload-rate`）、`upload_enabled`（`--no-upload`）、`use_dht`（`--no-dht`）。BT 任务里 `out_path` / `--out` 语义是**保存目录**，误传带扩展名的文件名会自动退化到其父目录。
 
+eD2K 运行期指标（`TaskSnapshot.adaptive`）：`file_hash`、`filename`、`blocks_total`、`blocks_done`、`block_size`、`parts_total`、`peers_known`、`peers_active`、`sources_from_server`、`servers_configured`、`hash_progress`、`verifying`、`state_file`；`sources` 里每台服务器与失败 peer 各占一条（`ok` / `error`）。入参同为三端一致：`servers`（`--ed2k-server`，可重复），`out_path` / `--out` 同样是**保存目录**。
+
 
 ## 测试
 
 ```bash
-# 全量单元/集成测试（76 项）
+# 全量单元/集成测试（101 项）
 python -m unittest discover -s tests -v
 
-# 进程级全链路冒烟：真实 serve 子进程 + REST/SSE/HTTP/BT/handoff/MCP 一次跑完
+# 进程级全链路冒烟：真实 serve 子进程 + REST/SSE/HTTP/BT/eD2K/handoff/MCP 一次跑完
 python tests/e2e_smoke.py
 ```
 
 测试内置本地夹具：`tests/range_server.py`（可模拟服务端单连接限速）、`tests/bt_seeder.py`（本地 BT seeder，支持握手、bitfield、piece 应答、ut_metadata，并能反向向客户端发 `REQUEST` 验证上传应答）、`tests/test_seed_pex_dht.py` 内的假 DHT 节点（UDP KRPC）。
 
-覆盖范围：多连接聚合、暂停续传、Range 退化、多源镜像、Metalink 聚合、SSE 进度流（全局与单任务过滤）、浏览器接管 Cookie 透传与去重、BT 种子与磁力端到端、BT 上传应答与越界不传、做种窗口（`seed_time`）、PEX 编解码与 peer 池摄取、DHT `find_peers`、v2.2 参数在 manager/API/CLI/MCP 四层的接线与版本一致性，以及任务句柄生命周期（HTTP/BT 取消后释放文件句柄、`cancel` 带 `delete_file` 清理产物），共 **76 个用例**。
+覆盖范围：多连接聚合、暂停续传、Range 退化、多源镜像、Metalink 聚合、SSE 进度流（全局与单任务过滤）、浏览器接管 Cookie 透传与去重、BT 种子与磁力端到端、BT 上传应答与越界不传、做种窗口（`seed_time`）、PEX 编解码与 peer 池摄取、DHT `find_peers`、v2.2 参数在 manager/API/CLI/MCP 四层的接线与版本一致性、eD2K（MD4 RFC1320 向量、链接与服务器链接解析、Tag/帧编解码、内置源与服务器取源端到端、多 part、块级断点续传、哈希不符判错、暂停取消、manager 路由与 REST/MCP/CLI 接线、服务器取源不耗满 wait 的时延回归），以及任务句柄生命周期（HTTP/BT/eD2K 取消后释放文件句柄、`cancel` 带 `delete_file` 清理产物），共 **101 个用例**。
 
 
 

@@ -12,6 +12,8 @@ from typing import Dict, List, Optional
 
 from . import config
 from .btengine import BittorrentTask, is_torrent_source
+from .ed2kengine import Ed2kTask
+from .ed2klink import is_ed2k_source
 from .metalink import MetalinkError, is_metalink_source, parse_metalink
 from .engine import (CANCELED, COMPLETED, ERROR, PAUSED, PENDING, DownloadTask,
                      TaskSnapshot, human_size, human_speed, suggest_filename)
@@ -80,7 +82,8 @@ class TaskManager:
                seed_time: Optional[float] = None,
                use_dht: Optional[bool] = None,
                upload_rate: Optional[float] = None,
-               upload_enabled: Optional[bool] = None) -> TaskSnapshot:
+               upload_enabled: Optional[bool] = None,
+               ed2k_servers: Optional[List[str]] = None) -> TaskSnapshot:
         extra_sources: Optional[List[str]] = None
         verify_sha256: Optional[str] = None
         # Metalink：解析镜像清单，交给 HTTP 多连接引擎做多源聚合
@@ -92,8 +95,30 @@ class TaskManager:
             if not out_path:
                 out_path = os.path.join(self.default_dir, ml.filename or "metalink.bin")
             url = ml.urls[0]
+        # ed2k：链接自带 sources，或由 eDonkey/eMule 服务器取源
+        if is_ed2k_source(url):
+            out_dir = out_path or self.default_dir
+            if out_dir and not os.path.isdir(out_dir) and os.path.splitext(out_dir)[1]:
+                out_dir = os.path.dirname(os.path.abspath(out_dir)) or self.default_dir
+            try:
+                os.makedirs(out_dir, exist_ok=True)
+            except OSError:
+                pass
+            task = Ed2kTask(
+                source=url,
+                out_dir=out_dir,
+                servers=list(ed2k_servers or config.ED2K_SERVERS),
+                peer_hint=peer_hint,
+                max_peers=connections or config.ED2K_MAX_PEERS,
+                connect_timeout=config.ED2K_PEER_TIMEOUT,
+                sys_timeout=config.ED2K_SERVER_TIMEOUT,
+                proxy=proxy,
+                rate_limit=rate_limit,
+                verify_existing=verify_existing,
+                on_progress=self._on_task_progress,
+            )
         # BT / 磁力走独立任务实现，其余走 HTTP 多连接引擎
-        if is_torrent_source(url):
+        elif is_torrent_source(url):
             out_dir = out_path or self.default_dir
             # BT 的 out_path 语义是目录；若误传了带扩展名的文件名，退化到其父目录
             if out_dir and not os.path.isdir(out_dir) and os.path.splitext(out_dir)[1]:

@@ -94,3 +94,18 @@ BT_DHT_BOOTSTRAP = (
     "router.utorrent.com:6881",
 )
 SOCKET_RCVBUF=1 << 20            # 单连接接收缓冲
+
+# ---------------- ed2k (eDonkey2000 / eMule) ----------------
+ED2K_MAX_PEERS = 16              # 同时连接的 ed2k 客户端上限
+ED2K_PEER_TIMEOUT = 20.0         # 单 peer 连接/读取超时
+ED2K_SERVER_TIMEOUT = 10.0       # 服务器登录与取源超时
+ED2K_STALL_TIMEOUT = 45.0        # 全局无进展判定停滞
+ED2K_SOURCE_ROUNDS = 3           # peer 全部断开后重新取源的轮数
+ED2K_MAX_SOURCES = 200           # 单任务累积源上限
+ED2K_STATE_INTERVAL = 2.0        # 断点状态落盘间隔（秒）
+ED2K_LISTEN_PORT = 4662          # 上报给服务器/对端的 ed2k 监听端口
+# 取源用的 eDonkey/eMule 服务器列表。默认留空（公网服务器地址变动频繁，
+# 硬编码反而误导），可通过 --ed2k-server、REST/MCP 的 servers 参数，
+# 或链接内置的 |server| 段提供。格式："host:port"
+ED2K_SERVERS = ()
+

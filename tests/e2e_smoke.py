@@ -151,6 +151,31 @@ def main() -> int:
         RESULT["bt_download"] = (snap.get("status"), ok_bt,
                                  snap.get("protocol"), bool(snap.get("info_hash")))
 
+        # 6b) eD2K 下载全流程（假服务器给源 + 假 peer 供块）
+        from tests.test_ed2k import FakeEd2kPeer, FakeEd2kServer, _make_link
+        from via54dl.ed2klink import ed2k_hash_bytes
+
+        ed2k_payload = os.urandom(1024 * 1024 + 77)
+        ed2k_peer = FakeEd2kPeer(ed2k_payload, ed2k_hash_bytes(ed2k_payload))
+        ed2k_peer.start()
+        ed2k_server = FakeEd2kServer([("127.0.0.1", ed2k_peer.port)])
+        ed2k_server.start()
+        try:
+            ed2k_link = _make_link(ed2k_payload, name="ed2k-smoke.bin")
+            _, created = http("POST", f"{base}/v1/downloads",
+                              {"url": ed2k_link,
+                               "servers": ["%s:%d" % (ed2k_server.host, ed2k_server.port)]})
+            ed2k_id = (created.get("data") or {}).get("id") or ""
+            snap = wait_task(base, ed2k_id, timeout=120)
+            ed2k_file = os.path.join(out_dir, "ed2k-smoke.bin")
+            ok_ed2k = (snap.get("status") == "completed" and os.path.exists(ed2k_file)
+                       and _sha256(ed2k_file) == hashlib.sha256(ed2k_payload).hexdigest())
+            RESULT["ed2k_download"] = (snap.get("status"), ok_ed2k,
+                                       snap.get("protocol"), bool(snap.get("info_hash")))
+        finally:
+            ed2k_peer.close()
+            ed2k_server.close()
+
         # 7) handoff 自检与接管下载
         _, ho = http("GET", f"{base}/v1/handoff")
         RESULT["handoff_probe"] = (ho.get("data") or {}).get("takeover_protocol")
@@ -219,6 +244,7 @@ def main() -> int:
             "task_sse": RESULT["task_sse"].startswith("event: hello"),
             "http_ok": RESULT["http_download"][1] and RESULT["http_download"][2] == "http",
             "bt_ok": RESULT["bt_download"][1] and RESULT["bt_download"][2] == "torrent",
+            "ed2k_ok": RESULT["ed2k_download"][1] and RESULT["ed2k_download"][2] == "ed2k",
             "handoff_probe": RESULT["handoff_probe"] == "browser-handoff/1",
             "handoff_ok": RESULT["handoff_download"][0] == "completed",
             "cancel_delete": RESULT["cancel_delete"] == (True, True),

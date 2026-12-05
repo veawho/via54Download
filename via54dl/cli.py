@@ -65,10 +65,12 @@ def _await_seeding(task, seed_time: float) -> None:
 
 def cmd_download(args) -> int:
     from .btengine import is_torrent_source
+    from .ed2klink import is_ed2k_source
     bt = is_torrent_source(args.url)
+    ed2k = is_ed2k_source(args.url)
     out = args.out
-    if bt:
-        # BT 的来源是 torrent/磁力，输出参数只表示目录
+    if bt or ed2k:
+        # BT / ed2k 的来源是描述符，输出参数只表示目录
         base = args.out or args.dir or os.getcwd()
         if not os.path.isdir(base) and os.path.splitext(base)[1]:
             base = os.path.dirname(base) or os.getcwd()
@@ -92,6 +94,7 @@ def cmd_download(args) -> int:
                       use_dht=not args.no_dht,
                       upload_rate=args.upload_rate,
                       upload_enabled=not args.no_upload,
+                      ed2k_servers=args.ed2k_server or None,
                       wait=False)
     task = mgr._tasks.get(snap.id)  # noqa: SLF001
     if task:
@@ -248,7 +251,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="BT 上传限速 字节/秒，0 表示不限")
     d.add_argument("--no-upload", action="store_true", help="BT 只下载不上传")
     d.add_argument("--no-dht", action="store_true", help="BT 关闭 DHT 兜底找 peer")
-    d.add_argument("--peer", action="append", help="BT 手工 peer，形如 ip:port，可多次")
+    d.add_argument("--peer", action="append", help="BT 手工 peer / ed2k 手工源，形如 ip:port，可多次")
+    d.add_argument("--ed2k-server", action="append",
+                   help="ed2k 取源服务器，形如 ip:port 或 ed2k://|server|ip|port|/，可多次")
     d.add_argument("--timeout", type=float, help="最大等待秒数")
     d.set_defaults(func=cmd_download)
 

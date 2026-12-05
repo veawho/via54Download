@@ -103,7 +103,7 @@ class ApiWiringTest(WiringBase):
         req = urllib.request.Request(f"http://127.0.0.1:{self.api.port}/health")
         with urllib.request.urlopen(req, timeout=10) as resp:
             payload = json.loads(resp.read().decode("utf-8"))["data"]
-        self.assertEqual(payload["version"], "2.2.0")
+        self.assertEqual(payload["version"], pkg_version)
         self.assertIn("bt-seeding", payload["capabilities"])
 
     def test_post_accepts_bt_options(self):
@@ -226,7 +226,7 @@ class VersionConsistencyTest(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, "pyproject.toml"), encoding="utf-8") as fh:
             pyproject = fh.read()
-        self.assertEqual(pkg_version, "2.2.0")
+        self.assertRegex(pkg_version, r"^\d+\.\d+\.\d+$")
         self.assertEqual(API_VERSION, pkg_version)
         self.assertIn(f'version = "{pkg_version}"', pyproject)
 

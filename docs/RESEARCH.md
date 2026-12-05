@@ -129,7 +129,8 @@ AIGC:
 ## 5. 已知差距与后续方向
 
 1. **BT / ed2k / Metalink 未实现**：当前聚焦 HTTP(S) Range 主路径，协议广度不及 aria2/Gopeed。
-   > 状态更新（v2.1/v2.2）：BT、磁力、Metalink、SSE、浏览器接管、BT 上传/做种/PEX/DHT 均已落地，详见第 6、7 节；**ed2k 经评估决定不做**（理由见第 7 节）。
+   > 状态更新（v2.1/v2.2）：BT、磁力、Metalink、SSE、浏览器接管、BT 上传/做种/PEX/DHT 均已落地，详见第 6、7 节。
+   > 状态更新（v2.3）：ed2k 已落地（用户要求纳入“全做、全测”范围，推翻第 7 节的放弃结论），详见第 9 节。
 2. **浏览器接管**：IDM 的核心体验优势来自浏览器扩展；本项目走 agent 控制面路线，暂不做扩展。
    > 状态更新（v2.1）：已提供 `browser-extension/` MV3 扩展 + `browser-handoff/1` 协议，见第 6 节。
 3. **磁盘策略**：尚未实现 falloc / 稀疏预分配策略选择，写放大在机械盘上可能偏高。
@@ -137,6 +138,29 @@ AIGC:
 4. **Xet 式去重**：内容定义分块 + CAS 对重复资源（同一模型多版本）收益大，属长期方向。
 5. **进度事件回调**：已有 `on_progress` 钩子，尚缺 SSE / WebSocket 推送。
    > 状态更新（v2.1）：SSE 已落地，WebSocket 仍不做（SSE 足够且零依赖）。
+## 9. v2.3 实现记录：补齐 eD2K
+
+第 7 节的“ed2k 不做”结论在本轮被推翻（用户要求“全做、全测”闭环），按最小可用子集补齐，仍为零第三方依赖：
+
+| 模块 | 内容 | 关键取舍 |
+| --- | --- | --- |
+| `via54dl/md4.py` | RFC1320 MD4 纯 Python 实现（`MD4` / `md4` / `md4_hex` / `md4_digest`） | `hashlib` 在多数平台不提供 MD4（OpenSSL 3 默认落到 legacy provider），自研避免外部依赖与平台差异；100000 随机字节增量哈希与一次性哈希结果一致 |
+| `via54dl/ed2klink.py` | `ed2k://|file|name|size|hash|/` 与 `ed2k://|server|ip|port|/` 解析、文件哈希、part/block 几何、链接构建 | part = 9,728,000 B，block = 180 KiB（最后一块变长）；文件名做百分号解码；兼容 `|sources,...|`、`|h=|` 与内嵌 server 段 |
+| `via54dl/ed2kproto.py` | 线协议最小子集：Packet 收发、Tag 编解码、IP/source 序列化、`ServerClient`（登录 → `GET_SOURCES` → `FOUND_SOURCES`）、`PeerConnection`（`HELLO` / `HELLOANSWER` / `FILE_REQUEST` / `FILE_REQUEST_ANSWER` / `REQUEST_PARTS` / `SENDING_PART`） | 只做“取源 + 取块”必要 opcode，不实现服务器列表同步、`CALLBACK_REQUEST`、Kad；`MAX_PACKET` 16 MB 上限防恶意长度 |
+| `via54dl/ed2kengine.py` | `Ed2kTask`：与 `BittorrentTask` 同构的生命周期（`start/wait/pause/resume/cancel/close/snapshot`）、180 KiB 块级调度、`.ed2k.state` 断点、多服务器取源、peer worker 池、限速、终局 MD4 校验 | 写盘复用 `_FileWriter.write_at`，不做内存整文件缓冲；哈希失败判 `error` 并清空 done 列表，避免把坏数据当已完成块续传 |
+| `via54dl/manager.py` | `submit()` 新增 ed2k 分支（Metalink 之后、BT 之前），`ed2k_servers` 透传 | ed2k 与 BT 一样把 `out_path` 当目录，避免链接内文件名与用户路径冲突 |
+| 控制面 | `/health` 增加 `ed2k`、`edonkey2000`、`ed2k-resume`、`ed2k-multi-source`；`POST /v1/downloads` 接受 `servers`；MCP `download` schema 增加 `servers`；CLI 增加 `--ed2k-server`（可重复） | 三端参数同名同义，路由判定统一用 `is_ed2k_source()`，控制面无需感知协议细节 |
+
+调试过程踩到的几个具体问题：
+
+1. `ed2k://|file|...` 前导竖线使朴素 `split("|")` 的第一段为空，段位整体错位 → 解析前先 `lstrip("|")`。
+2. 链接里的文件名是 URL 编码（`%20` 等），未 `unquote` 会写到错的文件名。
+3. `md4()` 初版直接返回 bytes，与 `hashlib` 风格调用方（`.digest()` / `.hexdigest()`）不兼容 → 返回 `MD4` 对象，另留 `md4_digest()` 保 bytes 语义。
+4. `REQUEST_PARTS` 的 payload 初版多带了一个 `parts` 数量字段（照抄了 `FILE_REQUEST` 的布局），对端按 `file_hash + part_index(2) + start(3) + end(3)` 解析，导致每块都被判越界后断连；对齐后端到端一次跑通。
+5. 测试夹具里假 peer 收到的 file_hash 有时是十六进制字符串，与线协议 bytes 混用会 `TypeError`，在夹具入口统一 `bytes.fromhex` 归一。
+
+最终基线与调试：`Ran 101 tests`，`OK`（v2.2 的 76 项 + ed2k 25 项，无 `ResourceWarning`）；第 6 个问题是取源时延——`ServerClient.get_sources` 原先以 `while now() < deadline` 抢收包，假服务器只回一个 `SRV_FOUND_SOURCES` 时，循环继续阻塞在第二个 `recv` 直到 socket 超时，整段 `wait`（实测 10s）被白等，表现为「任务 11.4s 才从 downloading 跳 completed」；改为收到首包后只保留 0.4s 空闲窗口（用 `select` 探测可读性），同一 700KB 任务耗时降到 1.45s，并补一条时延回归用例（wait=5s 时断言 2s 内返回），防止以后又退化成耗满超时；`tests/e2e_smoke.py` 增加 eD2K 段（假服务器给源 + 假 peer 供块 + REST `servers` 透传 + SHA256 比对），11 项检查 `ALL PASS`；版本号统一升至 2.3.0（`__init__` / `pyproject` / 扩展 manifest / `API_VERSION`），版本一致性测试改为不再硬编码具体版本号，避免下次加协议时被测试自身阻塞。
+
 *（内容由AI生成，仅供参考）*
 
 ## 6. v2.1 实现记录：补齐协议面与推送面
@@ -170,7 +194,7 @@ v2.1 遗留的“上传侧只做基本应答、无 PEX/DHT、无磁盘策略选�
 2. 做种快照竞态：`start(wait=True)` 原来 `join` 整个线程，会把 `seed_time` 算进等待时长。改为 `wait()` 只等 `_finished`（下载终态），并在 `_complete` 内即刻设置 `_seed_deadline`，做完种窗口从完成瞬间起算。
 3. BT 的 `out_path` 语义是目录，MCP/API/CLI 三处入口可能传入带扩展名的文件名；统一在 `TaskManager` 内退化为父目录，避免产生名为 `xxx.torrent` 的文件夹。
 
-**ed2k 明确不做**：eDonkey2000 依赖中心 server 列表或 Kad 网络，公网生态已基本消失，实现成本高而实际可用性近零；aria2 虽支持，但官方也已停止推进。若将来有内网 eD2k 需求再评估。
+**ed2k 曾评估为不做（v2.3 推翻）**：eDonkey2000 依赖中心 server 列表或 Kad 网络，公网生态已基本消失，实现成本高而实际可用性近零；aria2 虽支持，但官方也已停止推进。v2.3 按“功能闭环”要求补齐为最小可用子集，取舍见第 9 节。
 
 **Xet 式 CDC 去重仍不做**：其收益依赖 HuggingFace 侧的服务端 chunk 索引，纯客户端无法单方面获得去重收益，属协议侧封闭能力。
 

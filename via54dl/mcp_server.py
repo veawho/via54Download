@@ -42,6 +42,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "upload_enabled": {"type": "boolean", "description": "BT 是否允许上传应答，默认 true"},
                 "upload_rate": {"type": "number", "description": "BT 上传限速（字节/秒），省略表示不限"},
                 "use_dht": {"type": "boolean", "description": "BT 无 tracker 时是否用 DHT 兜底找 peer，默认 true"},
+                "servers": {"type": "array", "items": {"type": "string"}, "description": "ed2k 取源服务器列表，形如 ip:port 或 ed2k://|server|ip|port|/"},
             },
             "required": ["url"],
         },
@@ -198,6 +199,7 @@ class McpServer:
                 use_dht=args.get("use_dht"),
                 upload_rate=args.get("upload_rate"),
                 upload_enabled=args.get("upload_enabled"),
+                ed2k_servers=args.get("servers") or args.get("ed2k_servers") or None,
             )
             return _render(snap)
 
