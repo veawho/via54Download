@@ -1,0 +1,780 @@
+﻿"""via54Download 下载引擎。
+
+相对 via54dl 原型（v1）的实质升级：
+1. 固定连接数 → AIMD 自适应并发（小步起步、增益验证、饱和回退、429 乘性退避）；
+2. 段区间池 → 64KB 分片位图（PieceMap），支持任意粒度续传与慢块回收；
+3. 单源 → 多源镜像聚合（同长度校验 + 加权调度 + 失败冷却）；
+4. 新增僵死块检测（15s 无进展即回收重派）、写盘后可选 SHA256 校验、
+   per-host 并发上限学习（下次不再撞 429）；
+5. 控制文件 v2：保存已完成区间 + 源列表 + 分片粒度，跨进程续传更可靠。
+
+对外契约保持与 v1 一致（manager / api_server / mcp_server / cli 无需改动即可用）。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import random
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Optional, Tuple
+from urllib.parse import unquote, urlparse
+
+from . import config
+from .adaptive import ConcurrencyController, HostLimitStore, ScaleGate
+from .httpclient import (DownloadError, FatalHTTPError, Fetcher, ProbeInfo,
+                         RangeNotSupported, RetryableError)
+from .netutil import ProxySpec, resolve_proxy
+from .pieces import PieceMap
+from .sources import Source, SourcePool
+from .util import RateLimiter, SpeedMeter, human_size, human_speed
+
+# ---------------- 任务状态 ----------------
+PENDING = "pending"
+DOWNLOADING = "downloading"
+PAUSED = "paused"
+COMPLETED = "completed"
+ERROR = "error"
+CANCELED = "canceled"
+
+_ACTIVE = (DOWNLOADING, PAUSED)
+
+
+# ---------------- 快照 ----------------
+@dataclass
+class TaskSnapshot:
+    id: str
+    url: str
+    out_path: str
+    total_size: Optional[int]
+    downloaded: int
+    status: str
+    speed: float
+    connections: int
+    active_connections: int
+    eta: Optional[float]
+    error: Optional[str]
+    created_at: float
+    updated_at: float
+    elapsed: float
+    range_supported: Optional[bool]
+    proxy: Optional[str]
+    # v2 扩展
+    mode: str = "multi"
+    sources: List[dict] = field(default_factory=list)
+    adaptive: dict = field(default_factory=dict)
+    pieces_done: int = 0
+    sha256: Optional[str] = None
+    sha256_match: Optional[bool] = None
+
+    @property
+    def progress(self) -> float:
+        if not self.total_size:
+            return 0.0
+        return max(0.0, min(1.0, self.downloaded / self.total_size))
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "url": self.url,
+            "out_path": self.out_path,
+            "total_size": self.total_size,
+            "downloaded": self.downloaded,
+            "progress": round(self.progress, 4),
+            "status": self.status,
+            "speed": round(self.speed, 2),
+            "speed_human": human_speed(self.speed),
+            "size_human": human_size(self.downloaded) + " / " + human_size(self.total_size),
+            "connections": self.connections,
+            "active_connections": self.active_connections,
+            "eta": self.eta,
+            "error": self.error,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "elapsed": round(self.elapsed, 2),
+            "range_supported": self.range_supported,
+            "proxy": self.proxy,
+            "mode": self.mode,
+            "sources": self.sources,
+            "adaptive": self.adaptive,
+            "pieces_done": self.pieces_done,
+            "sha256": self.sha256,
+            "sha256_match": self.sha256_match,
+        }
+
+
+def suggest_filename(url: str, fallback: str = "download.bin") -> str:
+    """从 URL 推导安全文件名。"""
+    try:
+        path = urlparse(url).path
+    except ValueError:
+        return fallback
+    name = unquote(os.path.basename(path.rstrip("/")))
+    bad = '<>:"/\\|?*'
+    name = "".join(ch for ch in name if ch not in bad and ord(ch) >= 32).strip(". ")
+    if not name:
+        return fallback
+    return name[:180]
+
+
+class _FileWriter:
+    """按偏移写入的线程安全文件句柄。"""
+
+    def __init__(self, path: str, total: Optional[int]):
+        self.path = path
+        self._lock = threading.Lock()
+        self._fh = open(path, "r+b" if os.path.exists(path) else "w+b")
+        if total:
+            try:
+                if self._fh.seek(0, os.SEEK_END) < total:
+                    self._fh.truncate(total)
+            except OSError:
+                pass
+
+    def write_at(self, offset: int, data: bytes) -> None:
+        with self._lock:
+            self._fh.seek(offset)
+            self._fh.write(data)
+
+    def sync(self) -> None:
+        with self._lock:
+            try:
+                self._fh.flush()
+            except OSError:
+                pass
+
+    def truncate(self, size: int) -> None:
+        with self._lock:
+            try:
+                self._fh.truncate(size)
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        with self._lock:
+            try:
+                self._fh.flush()
+                self._fh.close()
+            except OSError:
+                pass
+
+
+# ---------------- 下载任务 ----------------
+class DownloadTask:
+    """一个下载任务：探测 → 建源池 → 自适应多连接下载 → 续传/校验。"""
+
+    def __init__(self, url: str, out_path: str,
+                 connections: int = config.DEFAULT_CONNECTIONS,
+                 headers: Optional[Dict[str, str]] = None,
+                 proxy: Optional[str] = None,
+                 use_system_proxy: bool = True,
+                 adaptive: bool = config.ADAPTIVE_ENABLED,
+                 rate_limit: Optional[float] = None,
+                 resume_control: Optional[str] = None,
+                 task_id: Optional[str] = None,
+                 sources: Optional[List[str]] = None,
+                 verify_sha256: Optional[str] = None,
+                 piece_size: int = config.PIECE_SIZE,
+                 on_progress: Optional[Callable[["TaskSnapshot"], None]] = None):
+        self.id = task_id or f"dl_{int(time.time() * 1000)}_{random.randint(1000, 9999)}"
+        self.url = url
+        self.extra_sources = list(sources or [])
+        self.out_path = os.path.abspath(out_path)
+        self.requested_connections = max(config.MIN_CONNECTIONS,
+                                         min(config.MAX_CONNECTIONS, int(connections)))
+        self.headers = dict(headers or {})
+        self.proxy = proxy
+        self.use_system_proxy = use_system_proxy
+        self.proxy_spec: Optional[ProxySpec] = resolve_proxy(url, proxy, use_system_proxy)
+        self.adaptive_enabled = bool(adaptive)
+        self.rate_limit = rate_limit
+        self.verify_sha256 = (verify_sha256 or "").lower() or None
+        self.piece_size = piece_size
+        self.on_progress = on_progress
+
+        self.ctl_path = resume_control or (self.out_path + ".via54ctl")
+        self.status = PENDING
+        self.error: Optional[str] = None
+        self.total_size: Optional[int] = None
+        self.range_supported: Optional[bool] = None
+        self.final_url = url
+        self.downloaded = 0
+        self.mode = "multi"
+        self.sha256: Optional[str] = None
+        self.sha256_match: Optional[bool] = None
+
+        self.created_at = time.time()
+        self.updated_at = self.created_at
+        self._t0: Optional[float] = None
+        self._t_end: Optional[float] = None
+
+        self._pieces: Optional[PieceMap] = None
+        self._pool: Optional[SourcePool] = None
+        self._writer: Optional[_FileWriter] = None
+        self._meter = SpeedMeter(config.SPEED_WINDOW)
+        self._limiter = RateLimiter(rate_limit)
+        self._gate: Optional[ScaleGate] = None
+        self._ctl: Optional[ConcurrencyController] = None
+        self._host = ""
+        self._host_store = HostLimitStore()
+
+        self._thread: Optional[threading.Thread] = None
+        self._supervisor: Optional[threading.Thread] = None
+        self._stop = threading.Event()
+        self._pause_req = threading.Event()
+        self._completed_chunks: Dict[int, Tuple[int, float, int, float]] = {}
+        # cid -> (start, last_progress_ts, bytes_in_chunk, end)
+        self._abort: Dict[int, bool] = {}
+        self._cid_seq = 0
+        self._lock = threading.RLock()
+        self._bytes_total = 0
+        self._active_workers = 0
+        self._fetchers: Dict[Tuple[int, str], Fetcher] = {}
+        self._fatal: Optional[str] = None
+        self._need_single = False
+        self._last_throttle_status: int = 0
+
+    # ---------------- 生命周期 ----------------
+    def start(self, wait: bool = False, timeout: Optional[float] = None) -> "DownloadTask":
+        with self._lock:
+            if self.status not in (PENDING, PAUSED):
+                return self
+            self._stop.clear()
+            self._pause_req.clear()
+            self._fatal = None
+            self.status = DOWNLOADING
+            self._t0 = self._t0 or time.time()
+            self._t_end = None
+            self._thread = threading.Thread(target=self._run_guarded, name=f"dl-{self.id}",
+                                            daemon=True)
+            self._thread.start()
+        if wait:
+            self.wait(timeout)
+        return self
+
+    def wait(self, timeout: Optional[float] = None) -> str:
+        th = self._thread
+        if th is not None:
+            th.join(timeout)
+        return self.status
+
+    def pause(self) -> str:
+        with self._lock:
+            if self.status == DOWNLOADING:
+                self._pause_req.set()
+                self.status = PAUSED
+        return self.status
+
+    def resume(self) -> str:
+        with self._lock:
+            if self.status == PAUSED:
+                self._pause_req.clear()
+                self.status = DOWNLOADING
+                self._stop.clear()
+                if self._thread is None or not self._thread.is_alive():
+                    self._thread = threading.Thread(target=self._run_guarded,
+                                                    name=f"dl-{self.id}", daemon=True)
+                    self._thread.start()
+        return self.status
+
+    def cancel(self) -> str:
+        with self._lock:
+            self._stop.set()
+            if self._gate is not None:
+                self._gate.stop()
+            self.status = CANCELED
+            self._t_end = time.time()
+        self._close_fetchers()
+        self._save_control()
+        return self.status
+
+    # ---------------- 主流程 ----------------
+    def _run_guarded(self) -> None:
+        try:
+            self._run()
+        except (DownloadError, OSError, ValueError) as exc:
+            with self._lock:
+                if self.status != CANCELED:
+                    self.status = ERROR
+                    self.error = str(exc)
+                    self._t_end = time.time()
+        except Exception as exc:  # pragma: no cover - 兜底不吞栈
+            with self._lock:
+                self.status = ERROR
+                self.error = f"{type(exc).__name__}: {exc}"
+                self._t_end = time.time()
+
+    def _run(self) -> None:
+        proxy = self.proxy_spec
+
+        # 1) 探测主源
+        primary_fetcher = Fetcher(self.url, self.headers, proxy)
+        try:
+            info = primary_fetcher.probe()
+        finally:
+            primary_fetcher.close()
+        self._apply_probe(info)
+
+        # 2) 单连接退化路径
+        if not info.range_supported or not self.total_size or self.total_size < config.MIN_SPLIT_SIZE:
+            self.mode = "single"
+            self._run_single(proxy)
+            return
+
+        # 3) 多源池
+        self._pool = SourcePool([self.url] + self.extra_sources, self.headers, proxy)
+        primary = self._pool.probe(primary_info=info)
+        self._host = primary.host
+        if self._pool.healthy_count() < 1:
+            self.mode = "single"
+            self._run_single(proxy)
+            return
+
+        # 4) 分片位图 + 续传
+        self._pieces = PieceMap(self.total_size, self.piece_size)
+        resumed = self._load_control()
+        self.downloaded = self._pieces.progress_bytes()
+        self._bytes_total = self.downloaded
+        if self._pieces.is_complete():
+            self._finalize(resumed=resumed)
+            return
+
+        # 5) 目标文件
+        self._writer = _FileWriter(self.out_path, self.total_size)
+
+        # 6) 并发控制器
+        ceiling = self.requested_connections
+        if config.HOST_LIMIT_ENABLED and self._host:
+            ceiling = self._host_store.ceiling(self._host, ceiling)
+        self._ctl = ConcurrencyController(max_limit=ceiling, enabled=self.adaptive_enabled)
+        self._gate = ScaleGate(self._ctl.limit)
+
+        # 7) worker + supervisor
+        worker_count = min(config.MAX_CONNECTIONS, max(ceiling, self._ctl.limit))
+        workers = [threading.Thread(target=self._worker_loop, args=(i, proxy),
+                                    name=f"w{i}-{self.id}", daemon=True)
+                   for i in range(worker_count)]
+        for w in workers:
+            w.start()
+        self._supervisor = threading.Thread(target=self._supervise, name=f"sup-{self.id}",
+                                            daemon=True)
+        self._supervisor.start()
+
+        for w in workers:
+            w.join()
+        self._stop.set()
+        if self._gate is not None:
+            self._gate.stop()
+        if self._supervisor is not None:
+            self._supervisor.join(2.0)
+
+        # 8) 收尾
+        if self.status == CANCELED:
+            self._save_control()
+            return
+        if self._pause_req.is_set():
+            self._save_control()
+            self._close_fetchers()
+            self._writer.sync()
+            return
+        if self._fatal:
+            self._save_control()
+            raise DownloadError(self._fatal)
+
+        # 服务端实际不支持 Range：回退单连接（清掉分片控制文件，避免脏续传）
+        if self._need_single:
+            if self._writer is not None:
+                self._writer.close()
+                self._writer = None
+            try:
+                if os.path.exists(self.ctl_path):
+                    os.remove(self.ctl_path)
+            except OSError:
+                pass
+            self.mode = "single"
+            self.range_supported = False
+            self._run_single(proxy)
+            return
+
+        self._save_control()
+        self._finalize(resumed=resumed)
+
+    def _apply_probe(self, info: ProbeInfo) -> None:
+        self.total_size = info.total_size or None
+        self.range_supported = bool(info.range_supported)
+        self.final_url = info.url or self.url
+        try:
+            self._host = urlparse(self.final_url).hostname or ""
+        except ValueError:
+            self._host = ""
+
+    # ---------------- 单连接 ----------------
+    def _run_single(self, proxy: Optional[ProxySpec]) -> None:
+        fetcher = Fetcher(self.url, self.headers, proxy)
+        writer = _FileWriter(self.out_path, None)
+        self._writer = writer
+        offset = 0
+        self._t_last = time.monotonic()
+        try:
+            for chunk in fetcher.iter_full():
+                if self._stop.is_set() or self._pause_req.is_set():
+                    break
+                if not chunk:
+                    continue
+                writer.write_at(offset, chunk)
+                offset += len(chunk)
+                self._bytes_total = offset
+                self.downloaded = offset
+                self.updated_at = time.time()
+                self._limiter.consume(len(chunk))
+        finally:
+            fetcher.close()
+            writer.sync()
+            self.total_size = self.total_size or offset
+        if self._stop.is_set():
+            return
+        if self._pause_req.is_set():
+            return
+        self._finalize(resumed=False, size_hint=offset)
+
+    # ---------------- worker ----------------
+    def _worker_loop(self, index: int, proxy: Optional[ProxySpec]) -> None:
+        assert self._pieces is not None and self._gate is not None and self._pool is not None
+        attempts = 0
+        while not self._stop.is_set():
+            if self._pause_req.is_set():
+                break
+            if not self._gate.acquire():
+                if self._stop.is_set():
+                    return
+                continue
+            try:
+                if self._pause_req.is_set() or self._stop.is_set():
+                    return
+                span = self._pieces.reserve(self._chunk_size())
+                if span is None:
+                    if self._pieces.is_complete():
+                        return
+                    time.sleep(0.05)
+                    continue
+                start, end = span
+                ok, err, retryable, retry_after = self._fetch_span(start, end, proxy, index)
+                if ok:
+                    attempts = 0
+                    continue
+                self._pieces.release(start, end)
+                attempts += 1
+                if not retryable:
+                    with self._lock:
+                        self._fatal = err or "致命错误"
+                    self._stop.set()
+                    self._gate.stop()
+                    return
+                if self._ctl is not None and retry_after >= 0:
+                    self._ctl.on_throttle(status=self._last_throttle_status or None,
+                                          retry_after=retry_after, host=self._host)
+                if attempts >= config.MAX_RETRIES:
+                    with self._lock:
+                        self._fatal = err or "重试耗尽"
+                    self._stop.set()
+                    self._gate.stop()
+                    return
+                delay = min(config.RETRY_BACKOFF_CAP,
+                            config.RETRY_BACKOFF_BASE * (2 ** min(attempts, 6)))
+                time.sleep(delay + random.uniform(0, 0.2))
+            finally:
+                self._gate.release()
+
+    def _chunk_size(self) -> int:
+        assert self._pieces is not None
+        limit = self._gate.limit if self._gate is not None else self.requested_connections
+        target = max(1, self._pieces.total // (max(1, limit) * config.CHUNKS_PER_CONNECTION))
+        return int(max(config.MIN_CHUNK, min(config.MAX_CHUNK, target)))
+
+    def _fetch_span(self, start: int, end: int, proxy: Optional[ProxySpec],
+                    worker: int = 0) -> Tuple[bool, str, bool, float]:
+        """下载一个分片；成功返回 (True,...)，失败返回错误与是否可重试。"""
+        assert self._pool is not None and self._pieces is not None
+        src: Optional[Source] = self._pool.pick()
+        if src is None:
+            return False, "无可用源", True, 0.0
+        cid = self._next_cid()
+        with self._lock:
+            self._completed_chunks[cid] = (start, time.monotonic(), 0, end)
+            self._abort[cid] = False
+        deadline_start = time.monotonic()
+        written = 0
+        try:
+            fetcher = self._fetcher_for(src, proxy, worker)
+            for data in fetcher.iter_range(start, end):
+                if not data:
+                    continue
+                if self._stop.is_set():
+                    self._settle_abort(cid, start, written, end)
+                    return False, "已终止", True, 0.0
+                if self._pause_req.is_set() or self._abort.get(cid):
+                    self._settle_abort(cid, start, written, end)
+                    return False, "暂停或回收", True, 0.0
+                self._writer.write_at(start + written, data)  # type: ignore[union-attr]
+                written += len(data)
+                self._bytes_total += len(data)
+                self.downloaded = self._pieces.progress_bytes() + self._inflight_bytes()
+                self.updated_at = time.time()
+                self._limiter.consume(len(data))
+                if self._ctl is not None:
+                    self._ctl.on_bytes(len(data))
+                with self._lock:
+                    rec = self._completed_chunks.get(cid)
+                    if rec is not None:
+                        self._completed_chunks[cid] = (rec[0], time.monotonic(), written, rec[3])
+            # 完整落地
+            newly = self._pieces.complete(start, end)
+            self.downloaded = self._pieces.progress_bytes()
+            elapsed = max(1e-6, time.monotonic() - deadline_start)
+            self._pool.done(src, written, elapsed)
+            if self._ctl is not None and self.adaptive_enabled:
+                self._ctl.on_bytes(0)
+            return True, "", True, 0.0
+        except RangeNotSupported as exc:
+            self._settle_abort(cid, start, written, end)
+            self._need_single = True
+            if self._gate is not None:
+                self._gate.stop()
+            self._stop.set()
+            return False, str(exc), True, 0.0
+        except RetryableError as exc:
+            self._settle_abort(cid, start, written, end)
+            self._pool.report_error(src, retryable=True)
+            self._last_throttle_status = int(getattr(exc, "status", 0) or 0)
+            return False, str(exc), True, float(getattr(exc, "retry_after", 0.0) or 0.0)
+        except (FatalHTTPError, OSError, ValueError) as exc:
+            self._settle_abort(cid, start, written, end)
+            self._pool.report_error(src, retryable=False)
+            return False, str(exc), True, 0.0
+        finally:
+            with self._lock:
+                self._completed_chunks.pop(cid, None)
+                self._abort.pop(cid, None)
+
+    def _settle_abort(self, cid: int, start: int, written: int, end: int) -> None:
+        """中途退出：已落盘前缀记完成，其余退回空闲。"""
+        assert self._pieces is not None
+        try:
+            self._writer.sync()  # type: ignore[union-attr]
+        except (AttributeError, OSError):
+            pass
+        self._pieces.abort_prefix(start, start + written, end)
+        self.downloaded = self._pieces.progress_bytes()
+
+    def _next_cid(self) -> int:
+        with self._lock:
+            self._cid_seq += 1
+            return self._cid_seq
+
+    def _inflight_bytes(self) -> int:
+        with self._lock:
+            return sum(max(0, rec[2]) for rec in self._completed_chunks.values())
+
+    def _fetcher_for(self, src: Source, proxy: Optional[ProxySpec], worker: int = 0) -> Fetcher:
+        """每个 worker 独立持有一条连接（keep-alive 复用），不共享同一 HTTP 会话。"""
+        key = (worker, src.key)
+        with self._lock:
+            fetcher = self._fetchers.get(key)
+            if fetcher is None:
+                fetcher = Fetcher(src.final_url or src.url, self.headers, proxy)
+                self._fetchers[key] = fetcher
+            return fetcher
+
+    def _close_fetchers(self) -> None:
+        with self._lock:
+            fetchers = list(self._fetchers.values())
+            self._fetchers.clear()
+        for f in fetchers:
+            try:
+                f.close()
+            except OSError:
+                pass
+
+    # ---------------- supervisor ----------------
+    def _supervise(self) -> None:
+        assert self._ctl is not None and self._gate is not None and self._pieces is not None
+        last_stamp = self._pieces.stamp
+        last_bytes = self._pieces.progress_bytes()
+        idle_rounds = 0
+        while not self._stop.is_set():
+            time.sleep(min(config.ADAPT_EVERY, 1.0))
+            if self._stop.is_set():
+                break
+            # 推进部分进度显示
+            self.downloaded = min(self.total_size or 0,
+                                  self._pieces.progress_bytes() + self._inflight_bytes())
+            if self._pause_req.is_set():
+                continue
+            self._reclaim_stalled()
+            event = self._ctl.evaluate()
+            self._gate.set_limit(self._ctl.limit)
+            if event is not None and event.action == "accept" and self._host:
+                self._host_store.record_healthy(self._host, event.new)
+            if event is not None and event.action == "throttle" and self._host:
+                self._host_store.record_throttle(self._host, event.new)
+            self._save_control()
+            stamp = self._pieces.stamp
+            done = self._pieces.progress_bytes()
+            if stamp == last_stamp and done == last_bytes:
+                idle_rounds += 1
+                if idle_rounds >= 4 and self._pieces.is_complete():
+                    break
+            else:
+                idle_rounds = 0
+            last_stamp, last_bytes = stamp, done
+
+    def _reclaim_stalled(self) -> None:
+        """aria2 式慢块回收：15s 无字节进展的分片让给其他连接。"""
+        now = time.monotonic()
+        with self._lock:
+            for cid, rec in list(self._completed_chunks.items()):
+                start, ts, written, end = rec
+                if now - ts > config.STALL_TIMEOUT and start + written < end:
+                    self._abort[cid] = True
+
+    # ---------------- 续传控制文件 ----------------
+    def _control_payload(self) -> dict:
+        assert self._pieces is not None
+        return {
+            "v": config.CTL_VERSION,
+            "id": self.id,
+            "url": self.url,
+            "sources": [s.url for s in (self._pool.sources if self._pool else [])],
+            "total": self.total_size,
+            "piece_size": self.piece_size,
+            "done_runs": self._pieces.done_runs(),
+            "sha256": self.verify_sha256,
+            "updated_at": time.time(),
+        }
+
+    def _save_control(self) -> None:
+        if self._pieces is None or self.total_size is None:
+            return
+        try:
+            payload = self._control_payload()
+            tmp = self.ctl_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False)
+            os.replace(tmp, self.ctl_path)
+        except (OSError, ValueError):
+            pass
+
+    def _load_control(self) -> bool:
+        """返回是否成功复用控制文件。"""
+        assert self._pieces is not None
+        if not os.path.exists(self.ctl_path):
+            return False
+        try:
+            with open(self.ctl_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            return False
+        if not isinstance(data, dict):
+            return False
+        if int(data.get("total") or 0) != int(self.total_size or 0):
+            return False
+        if int(data.get("piece_size") or 0) != self.piece_size:
+            return False
+        runs = data.get("done_runs")
+        if not isinstance(runs, list):
+            return False
+        restored = self._pieces.load_runs(runs)
+        return restored > 0
+
+    # ---------------- 收尾 ----------------
+    def _finalize(self, resumed: bool = False, size_hint: Optional[int] = None) -> None:
+        if self._writer is not None:
+            try:
+                self._writer.sync()
+                self._writer.truncate(self.total_size or size_hint or 0)
+            except (OSError, AttributeError):
+                pass
+            self._writer.close()
+        self._close_fetchers()
+        self._t_end = time.time()
+        self.updated_at = self._t_end
+        if self.total_size:
+            self.downloaded = self.total_size
+        if self.verify_sha256:
+            self.sha256 = _sha256_file(self.out_path)
+            self.sha256_match = (self.sha256 == self.verify_sha256)
+        try:
+            if os.path.exists(self.ctl_path):
+                os.remove(self.ctl_path)
+        except OSError:
+            pass
+        with self._lock:
+            self.status = COMPLETED
+        if self.on_progress is not None:
+            try:
+                self.on_progress(self.snapshot())
+            except Exception:  # pragma: no cover - 回调不应影响任务
+                pass
+
+    # ---------------- 快照 ----------------
+    def snapshot(self) -> TaskSnapshot:
+        now = self._t_end or time.time()
+        elapsed = max(0.0, now - (self._t0 or now))
+        speed = 0.0
+        if self.status == DOWNLOADING:
+            speed = self._meter.tick(self._bytes_total)
+        active = 0
+        with self._lock:
+            active = len(self._completed_chunks)
+        eta = None
+        if speed > 1024 and self.total_size:
+            eta = max(0.0, (self.total_size - self.downloaded) / speed)
+        pieces_done = len(self._pieces.done_runs()) if self._pieces is not None else 0
+        return TaskSnapshot(
+            id=self.id,
+            url=self.url,
+            out_path=self.out_path,
+            total_size=self.total_size,
+            downloaded=int(self.downloaded),
+            status=self.status,
+            speed=speed,
+            connections=self._ctl.limit if self._ctl is not None else self.requested_connections,
+            active_connections=active,
+            eta=eta,
+            error=self.error,
+            created_at=self.created_at,
+            updated_at=self.updated_at,
+            elapsed=elapsed,
+            range_supported=self.range_supported,
+            proxy=(self.proxy_spec.key() if self.proxy_spec else None),
+            mode=self.mode,
+            sources=self._pool.summary() if self._pool is not None else [],
+            adaptive=self._ctl.snapshot() if self._ctl is not None else {},
+            pieces_done=pieces_done,
+            sha256=self.sha256,
+            sha256_match=self.sha256_match,
+        )
+
+
+def _sha256_file(path: str, buf: int = 1024 * 1024) -> Optional[str]:
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            while True:
+                block = fh.read(buf)
+                if not block:
+                    break
+                h.update(block)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+__all__ = [
+    "PENDING", "DOWNLOADING", "PAUSED", "COMPLETED", "ERROR", "CANCELED",
+    "TaskSnapshot", "DownloadTask", "Fetcher", "human_size", "human_speed",
+    "suggest_filename",
+]

@@ -1,0 +1,203 @@
+﻿"""命令行入口。
+
+用法：
+  python -m via54dl download <url> [-o 路径] [-x 32] [--wait] [--proxy ...]
+  python -m via54dl probe <url>
+  python -m via54dl serve [--host 127.0.0.1] [--port 8770] [--token xxx]
+  python -m via54dl mcp [--dir D:\\Downloads]
+  python -m via54dl bench <url> [--rounds 3]     # 对比单连接 vs 多连接的真实吞吐
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+
+from . import config
+from .engine import human_size, human_speed, suggest_filename
+from .manager import TaskManager
+
+
+def _progress_printer(interval: float = 0.35):
+    state = {"last": 0.0}
+
+    def cb(snap):
+        now = time.time()
+        if now - state["last"] < interval:
+            return
+        state["last"] = now
+        total = human_size(snap.total_size) if snap.total_size else "未知"
+        bar_w = 28
+        filled = int(bar_w * snap.progress) if snap.total_size else 0
+        bar = "#" * filled + "-" * (bar_w - filled)
+        pct = f"{snap.progress * 100:5.1f}%" if snap.total_size else "  --- "
+        sys.stdout.write(
+            f"\r[{bar}] {pct} {human_size(snap.downloaded)}/{total} "
+            f"{human_speed(snap.speed)} conn={snap.active_connections}   ")
+        sys.stdout.flush()
+
+    return cb
+
+
+def cmd_download(args) -> int:
+    out = args.out
+    if not out:
+        base = args.dir or os.getcwd()
+        os.makedirs(base, exist_ok=True)
+        out = os.path.join(base, suggest_filename(args.url))
+    mgr = TaskManager(default_dir=os.path.dirname(out) or os.getcwd())
+    headers = {}
+    for h in args.header or []:
+        if ":" in h:
+            k, v = h.split(":", 1)
+            headers[k.strip()] = v.strip()
+    snap = mgr.submit(args.url, out_path=out, connections=args.connections,
+                      headers=headers, proxy=args.proxy,
+                      adaptive=not args.no_adaptive, rate_limit=args.rate,
+                      wait=False)
+    task = mgr._tasks.get(snap.id)  # noqa: SLF001
+    if task:
+        task.set_progress_callback(_progress_printer())
+    final = mgr.wait(snap.id, timeout=args.timeout or None)
+    sys.stdout.write("\r" + " " * 100 + "\r")
+    if final is None:
+        print("任务丢失")
+        return 1
+    print(f"状态: {final.status}")
+    print(f"文件: {final.out_path}")
+    print(f"大小: {human_size(final.total_size)}  用时: {final.elapsed:.1f}s  "
+          f"平均: {human_speed(final.downloaded / final.elapsed if final.elapsed else 0)}")
+    if final.error:
+        print(f"错误: {final.error}")
+        return 1
+    return 0 if final.status == "completed" else 2
+
+
+def cmd_probe(args) -> int:
+    from .engine import Fetcher
+    from .netutil import resolve_proxy
+    spec = resolve_proxy(args.url, args.proxy, True)
+    f = Fetcher(args.url, {}, spec)
+    try:
+        info = f.probe()
+    finally:
+        f.close()
+    print(f"URL          : {info.url}")
+    print(f"状态码        : {info.status}")
+    print(f"总大小        : {human_size(info.total_size)} ({info.total_size} 字节)")
+    print(f"支持 Range    : {'是' if info.range_supported else '否（只能单连接）'}")
+    print(f"Content-Type  : {info.content_type or '未知'}")
+    print(f"ETag          : {info.etag or '-'}")
+    print(f"Last-Modified : {info.last_modified or '-'}")
+    print(f"建议连接数    : {config.DEFAULT_CONNECTIONS if info.range_supported else 1}")
+    if info.range_supported and info.total_size:
+        usable = max(1, min(config.MAX_CONNECTIONS,
+                            info.total_size // config.MIN_CHUNK))
+        print(f"理论上限连接  : {usable}（受块大小下限约束）")
+    return 0
+
+
+def cmd_serve(args) -> int:
+    from .api_server import DownloadHTTPServer
+    mgr = TaskManager(default_dir=args.dir or os.getcwd(),
+                      max_concurrent=args.max_tasks)
+    srv = DownloadHTTPServer(mgr, args.host, args.port, args.token)
+    host, port = srv.start(background=True)
+    print(f"via54dl HTTP 控制面: http://{host}:{port}")
+    print(f"接口自述:            http://{host}:{port}/openapi.json")
+    print("Ctrl+C 退出")
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        srv.stop()
+        print("\n已退出")
+    return 0
+
+
+def cmd_mcp(args) -> int:
+    from .mcp_server import main as mcp_main
+    argv = ["--dir", args.dir or os.getcwd()]
+    if args.max_tasks:
+        argv += ["--max-tasks", str(args.max_tasks)]
+    return mcp_main(argv)
+
+
+def cmd_bench(args) -> int:
+    """同一 URL 分别用 1 / N 连接下载到临时文件，比较吞吐。"""
+    mgr = TaskManager(default_dir=args.dir or os.getcwd())
+    results = []
+    for conns in [1, args.connections]:
+        tmp_out = os.path.join(mgr.default_dir, f".bench_{conns}.bin")
+        t0 = time.time()
+        snap = mgr.submit(args.url, out_path=tmp_out, connections=conns,
+                          adaptive=False, wait=True, timeout=args.timeout)
+        dt = max(1e-6, time.time() - t0)
+        avg = (snap.downloaded or 0) / dt
+        results.append((conns, snap, dt, avg))
+        print(f"连接 {conns:>2}: {snap.status}  {human_size(snap.downloaded)}  "
+              f"{dt:.1f}s  平均 {human_speed(avg)}")
+        try:
+            if os.path.exists(tmp_out):
+                os.remove(tmp_out)
+        except OSError:
+            pass
+    if len(results) == 2 and results[0][3] > 0:
+        ratio = results[1][3] / results[0][3]
+        print(f"\n多连接加速比: {ratio:.2f}x  "
+              f"({human_speed(results[0][3])} -> {human_speed(results[1][3])})")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="via54dl", description="via54dl 多连接下载引擎")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    d = sub.add_parser("download", help="下载一个 URL")
+    d.add_argument("url")
+    d.add_argument("-o", "--out", help="保存路径")
+    d.add_argument("-d", "--dir", help="保存目录（未指定 -o 时使用）")
+    d.add_argument("-x", "--connections", type=int, default=config.DEFAULT_CONNECTIONS)
+    d.add_argument("-H", "--header", action="append", help="附加请求头，可多次")
+    d.add_argument("--proxy", help="代理，如 http://127.0.0.1:7890")
+    d.add_argument("--rate", type=float, help="限速 字节/秒")
+    d.add_argument("--no-adaptive", action="store_true", help="关闭自适应并发")
+    d.add_argument("--timeout", type=float, help="最大等待秒数")
+    d.set_defaults(func=cmd_download)
+
+    pr = sub.add_parser("probe", help="探测 URL 是否可分段")
+    pr.add_argument("url")
+    pr.add_argument("--proxy")
+    pr.set_defaults(func=cmd_probe)
+
+    s = sub.add_parser("serve", help="启动 HTTP 控制面")
+    s.add_argument("--host", default=config.API_HOST)
+    s.add_argument("--port", type=int, default=config.API_PORT)
+    s.add_argument("--token", help="可选 API token")
+    s.add_argument("-d", "--dir", help="默认下载目录")
+    s.add_argument("--max-tasks", type=int, default=config.MAX_CONCURRENT_TASKS)
+    s.set_defaults(func=cmd_serve)
+
+    m = sub.add_parser("mcp", help="以 MCP stdio 服务运行")
+    m.add_argument("-d", "--dir", help="默认下载目录")
+    m.add_argument("--max-tasks", type=int, default=config.MAX_CONCURRENT_TASKS)
+    m.set_defaults(func=cmd_mcp)
+
+    b = sub.add_parser("bench", help="对比单连接与多连接吞吐")
+    b.add_argument("url")
+    b.add_argument("-x", "--connections", type=int, default=config.DEFAULT_CONNECTIONS)
+    b.add_argument("-d", "--dir")
+    b.add_argument("--timeout", type=float, default=600)
+    b.set_defaults(func=cmd_bench)
+
+    return p
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

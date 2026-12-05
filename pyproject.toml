@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "via54download"
+version = "2.0.0"
+description = "Zero-dependency multi-connection download engine with REST and MCP control planes for agents"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Devin Wei", email = "veawho@gmail.com" }]
+keywords = ["download", "http", "range", "multi-connection", "mcp", "agent", "aria2-alternative"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Topic :: Internet :: WWW/HTTP",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/veawho/via54Download"
+Repository = "https://github.com/veawho/via54Download"
+
+[project.scripts]
+via54dl = "via54dl.cli:main"
+
+[tool.setuptools]
+packages = ["via54dl"]

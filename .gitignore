@@ -1,0 +1,26 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+*.egg-info/
+.eggs/
+.venv/
+venv/
+env/
+
+# 下载产物与控制文件
+*.via54ctl
+downloads/
+*.part
+*.bin
+*.iso
+*.zip
+*.tar.xz
+
+# 本地环境
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
