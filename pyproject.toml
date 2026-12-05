@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "via54download"
-version = "2.4.0"
-description = "Zero-dependency multi-connection download engine with REST and MCP control planes for agents"
+version = "2.4.2"
+description = "Zero-dependency multi-connection download engine with a desktop GUI, REST and MCP control planes for agents"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 authors = [{ name = "Devin Wei", email = "veawho@gmail.com" }]
-keywords = ["download", "http", "range", "multi-connection", "mcp", "agent", "aria2-alternative", "bittorrent", "metalink", "sse"]
+keywords = ["download", "http", "range", "multi-connection", "mcp", "agent", "aria2-alternative", "bittorrent", "metalink", "sse", "gui", "desktop", "tkinter"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",
@@ -25,6 +25,9 @@ Repository = "https://github.com/veawho/via54Download"
 
 [project.scripts]
 via54dl = "via54dl.cli:main"
+
+[project.gui-scripts]
+via54dl-gui = "via54dl.gui:main"
 
 [tool.setuptools]
 packages = ["via54dl"]

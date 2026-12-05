@@ -11,8 +11,9 @@ AIGC:
 
 # via54Download
 
-零第三方依赖的 Python 多连接下载引擎，**为 Agent 而生**：同一个下载核心同时暴露 CLI、HTTP REST 与 MCP stdio 三种控制面，任何 agent（含大模型工具链）都能直接驱动。
+零第三方依赖的 Python 多连接下载引擎，**桌面图形界面 + Agent 控制面并存**：既是一个带窗口的常规下载器（任务列表、进度、暂停/继续/删除、剪贴板监听），也对外暴露 CLI、HTTP REST 与 MCP stdio 三种控制面，任何 agent（含大模型工具链）都能直接驱动。
 
+- 桌面 GUI（Tkinter，Windows 无控制台窗口）：任务表格（文件名/大小/进度/速度/剩余/连接/协议/状态）、工具栏、右键菜单、下载历史、设置对话框、剪贴板链接监听、完成提示
 - 纯标准库实现（Python 3.9+），不需要 `requests` / `aiohttp` / `aria2` 等任何外部组件
 - HTTP/HTTPS Range 多连接分段 + 分片位图 + 断点续传
 - 自适应并发（AIMD）：按实测增益爬坡、遇到 429/503 乘性退避、按 host 记忆安全上限
@@ -26,6 +27,22 @@ AIGC:
 - 可被任何 agent 控制：REST（带 Token 鉴权）+ MCP stdio 9 个工具
 
 ## 快速开始
+
+### 桌面界面（推荐普通用户）
+
+```bash
+# 直接启动窗口（不带子命令默认进 GUI）
+python -m via54dl
+
+# 指定默认下载目录启动，并把链接/种子文件预填进新建下载框
+python -m via54dl gui -d D:\Downloads "https://example.com/big.iso"
+python -m via54dl gui "magnet:?xt=urn:btih:..."
+```
+
+安装后也可用 `via54dl-gui`（`[project.gui-scripts]` 入口）从开始菜单/桌面快捷方式启动，不弹控制台。
+窗口内可完成：粘贴/自动识别链接（http/magnet/ed2k/metalink）、选目录、设连接数/限速/代理、暂停/继续/重新下载/移除/清空已完成、打开文件或目录、查看历史与统计。
+
+### 命令行
 
 ```bash
 # 直接下载
@@ -180,7 +197,8 @@ eD2K 运行期指标（`TaskSnapshot.adaptive`）：`file_hash`、`filename`、`
 | 通用 wheel | `via54download-<ver>-py3-none-any.whl` | Windows / Linux / macOS | 需要 3.9+ | `pip install <whl>`，装完即得 `via54dl` 命令 |
 | 源码包 | `via54download-<ver>.tar.gz` | 三平台 | 需要 3.9+ | `pip install <tar.gz>`（可离线构建） |
 | 单文件 zipapp | `via54dl-<ver>.pyz` | 三平台 | 需要 3.9+ | `python via54dl.pyz <子命令>`；Linux/macOS 可 `chmod +x` 后直接 `./via54dl.pyz` |
-| 平台二进制 | `via54dl-<ver>-windows-x86_64.exe`<br>`via54dl-<ver>-linux-x86_64`<br>`via54dl-<ver>-macos-arm64` / `-macos-x86_64` | 对应平台 | 否 | 下载后直接运行，或用安装脚本登记 |
+| **桌面程序** | `via54dl-gui-<ver>-windows-x86_64.exe`<br>`via54dl-gui-<ver>-linux-x86_64`<br>`via54dl-gui-<ver>-macos-arm64` / `-macos-x86_64` | 对应平台 | 否 | **双击即开下载器窗口**（Windows 无控制台黑框），或用安装脚本装成快捷方式 |
+| 命令行二进制 | `via54dl-<ver>-windows-x86_64.exe`<br>`via54dl-<ver>-linux-x86_64`<br>`via54dl-<ver>-macos-arm64` / `-macos-x86_64` | 对应平台 | 否 | 下载后直接运行，或用安装脚本登记 |
 
 ### 本地构建
 
@@ -188,8 +206,12 @@ eD2K 运行期指标（`TaskSnapshot.adaptive`）：`file_hash`、`filename`、`
 # 通用包：wheel + sdist + zipapp（一次构建，三平台通用）
 python scripts/build_release.py --clean
 
-# 追加当前平台的免 Python 单文件可执行（需 pip install pyinstaller）
+# 追加当前平台的免 Python 可执行（含桌面 GUI + 命令行；需 pip install pyinstaller）
 python scripts/build_release.py --clean --binary
+
+# 只构建某一类可执行
+python scripts/build_binary.py --gui        # 只出桌面程序（--windowed，无控制台）
+python scripts/build_binary.py --all --onedir   # CLI + GUI，目录模式
 
 # 发布前自检：版本一致性、wheel 通用性、入口点、zipapp 可执行性
 python scripts/verify_release.py
@@ -202,22 +224,25 @@ python scripts/verify_release.py
 Windows（默认装到 `%LOCALAPPDATA%\Programs\via54dl`）：
 
 ```powershell
+# 安装桌面程序 + 命令行，并创建开始菜单/桌面快捷方式
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
-# 可选：把安装目录追加到当前用户 PATH
+# 可选：把安装目录追加到当前用户 PATH（让 via54dl 命令全局可用）
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -AddToPath
+# 可选：不创建快捷方式
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -NoShortcuts
 ```
 
 Linux / macOS（默认装到 `~/.local/bin/via54dl`）：
 
 ```bash
 sh scripts/install.sh                       # 自动挑选同目录下的平台二进制或 pyz
-sh scripts/install.sh dist/via54dl-2.4.0-linux-x86_64 ~/.local/bin
+sh scripts/install.sh dist/via54dl-2.4.2-linux-x86_64 ~/.local/bin
 ```
 
 三平台通用的免安装方式（只需 Python）：
 
 ```bash
-pip install dist/via54download-2.4.0-py3-none-any.whl
+pip install dist/via54download-2.4.2-py3-none-any.whl
 via54dl --version
 ```
 
@@ -235,13 +260,18 @@ via54dl --version
 - Linux 二进制依赖构建机 glibc（CI 为 Ubuntu latest，约 2.35+）；需要在更老发行版运行时应改用 `pyz` 或 wheel。
 - macOS 二进制未签名/未公证，首次运行需在「系统设置 → 隐私与安全性」放行，或 `xattr -d com.apple.quarantine`。
 - `--onefile` 首次启动会解压到临时目录（约 1 秒开销）；对启动时延敏感可用 `--onedir`（`python scripts/build_binary.py --onedir`）。
-- 二进制与 zipapp 包含全部功能入口（`download` / `handoff` / `probe` / `serve` / `mcp` / `bench`）；浏览器扩展 `browser-extension/` 不打包进二进制，仍按下方说明单独加载。
+- 桌面程序（`via54dl-gui-*`）启动即进入图形界面；命令行二进制（`via54dl-*`）不带参数运行同样会打开图形界面，`via54dl <子命令>` 则走命令行。两类二进制共用同一套下载引擎与配置文件。
+- 桌面程序外层是 `--windowed` 打包，没有控制台输出；若启动异常，详情会写入 `%LOCALAPPDATA%\via54dl\gui-error.log` 并弹框提示。
+- 浏览器扩展 `browser-extension/` 不打包进二进制，仍按下方说明单独加载。
 
 ## 测试
 
 ```bash
-# 全量单元/集成测试（101 项）
+# 全量单元/集成测试（115 项，窗口级用例默认跳过）
 python -m unittest discover -s tests -v
+
+# 单独跑窗口级用例：真实建窗、真实下载、暂停/继续/移除
+$env:VIA54_RUN_GUI_TESTS="1"; python -m unittest tests.test_gui -v
 
 # 进程级全链路冒烟：真实 serve 子进程 + REST/SSE/HTTP/BT/eD2K/handoff/MCP 一次跑完
 python tests/e2e_smoke.py

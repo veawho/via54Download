@@ -82,7 +82,7 @@ class RateLimiter:
             time.sleep(min(delay, 0.5))
 
 
-def remove_with_retry(path: str, attempts: int = 25, delay: float = 0.08) -> bool:
+def remove_with_retry(path: str, attempts: int = 40, delay: float = 0.1) -> bool:
     """删除文件，句柄释放滞后时短暂重试；返回目标是否已不存在。
 
     Windows 上下载线程刚退出时文件句柄可能仍被系统短暂持有，

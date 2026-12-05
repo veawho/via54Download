@@ -184,6 +184,7 @@ class RestFullFlowTest(LocalFixtures):
         # 暂停后再续传，最终完成
         _, paused = self._post("/v1/downloads/%s/pause" % tid, {})
         self.assertIn(paused["status"], ("paused", "completed"))
+        resumed = None
         if paused["status"] == "paused":
             _, resumed = self._post("/v1/downloads/%s/resume" % tid, {})
             self.assertIn(resumed["status"], ("downloading", "pending", "completed"))
@@ -195,7 +196,13 @@ class RestFullFlowTest(LocalFixtures):
             if snap["status"] in ("completed", "error"):
                 break
             time.sleep(0.3)
-        self.assertEqual(snap["status"], COMPLETED, snap.get("error"))
+        self.assertEqual(
+            snap["status"], COMPLETED,
+            "status=%r error=%r mode=%r paused=%r resumed=%r size=%r ctl=%r" % (
+                snap.get("status"), snap.get("error"), snap.get("mode"),
+                paused.get("status"), (resumed or {}).get("status"),
+                os.path.getsize(target) if os.path.exists(target) else None,
+                os.path.exists(target + ".via54ctl")))
         self.assertEqual(os.path.getsize(target), HTTP_SIZE)
 
         _, listed = self._get("/v1/downloads")

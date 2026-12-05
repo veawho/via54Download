@@ -238,7 +238,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-V", "--version", action="version",
                    version="via54Download %s (Python %s, %s)"
                            % (__version__, platform.python_version(), platform.platform()))
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(dest="cmd", required=False)
 
     d = sub.add_parser("download", help="下载一个 URL")
     d.add_argument("url")
@@ -298,6 +298,11 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--timeout", type=float, default=600)
     b.set_defaults(func=cmd_bench)
 
+    g = sub.add_parser("gui", help="启动桌面图形界面")
+    g.add_argument("-d", "--dir", help="本次启动使用的默认保存目录")
+    g.add_argument("links", nargs="*", help="可选：预填到新建下载框的链接或种子文件")
+    g.set_defaults(func=cmd_gui)
+
     return p
 
 
@@ -314,9 +319,24 @@ def _configure_stdio() -> None:
             pass
 
 
+def cmd_gui(args) -> int:
+    """启动桌面图形界面。"""
+    try:
+        from .gui import main as gui_main
+    except Exception as exc:  # tkinter 缺失（部分 Linux 发行版需要单独装 python3-tk）
+        print("无法加载图形界面：%s" % exc, file=sys.stderr)
+        print("可以改用命令行：via54dl download <URL>", file=sys.stderr)
+        return 2
+    return gui_main(list(getattr(args, "links", None) or []),
+                    default_dir=getattr(args, "dir", None))
+
+
 def main(argv=None) -> int:
     _configure_stdio()
     args = build_parser().parse_args(argv)
+    if not getattr(args, "cmd", None):
+        # 不带子命令直接运行时打开桌面窗口（双击可执行文件 / 直接 `via54dl` 的预期行为）
+        return cmd_gui(argparse.Namespace(dir=None, links=[]))
     return args.func(args)
 
 

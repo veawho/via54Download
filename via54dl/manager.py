@@ -8,7 +8,7 @@ import os
 import queue
 import threading
 import time
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from . import config
 from .btengine import BittorrentTask, is_torrent_source
@@ -17,6 +17,69 @@ from .ed2klink import is_ed2k_source
 from .metalink import MetalinkError, is_metalink_source, parse_metalink
 from .engine import (CANCELED, COMPLETED, ERROR, PAUSED, PENDING, DownloadTask,
                      TaskSnapshot, human_size, human_speed, suggest_filename)
+
+
+class _ConcurrencyGate:
+    """可动态调整上限的并发闸门。
+
+    ``threading.Semaphore`` 的上限在创建时就固定了，设置面板改动「同时下载任务数」
+    时无法生效；这里用条件变量自己实现，支持运行期提升/降低上限，排队中的任务会
+    在放行时立即按新上限执行。
+    """
+
+    def __init__(self, limit: int = 1):
+        self._limit = max(1, int(limit))
+        self._active = 0
+        self._cond = threading.Condition()
+
+    @property
+    def limit(self) -> int:
+        return self._limit
+
+    @property
+    def active(self) -> int:
+        with self._cond:
+            return self._active
+
+    def set_limit(self, limit: int) -> int:
+        limit = max(1, int(limit))
+        with self._cond:
+            self._limit = limit
+            if limit > self._active:
+                self._cond.notify_all()
+        return self._limit
+
+    def acquire(self, blocking: bool = True, timeout: Optional[float] = None) -> bool:
+        with self._cond:
+            if blocking and timeout is None:
+                while self._active >= self._limit:
+                    self._cond.wait()
+                self._active += 1
+                return True
+            deadline = None if timeout is None else time.time() + timeout
+            while self._active >= self._limit:
+                if not blocking:
+                    return False
+                remaining = None if deadline is None else deadline - time.time()
+                if remaining is not None and remaining <= 0:
+                    return False
+                self._cond.wait(remaining)
+            self._active += 1
+            return True
+
+    def release(self) -> None:
+        with self._cond:
+            if self._active > 0:
+                self._active -= 1
+            self._cond.notify_all()
+
+    def __enter__(self) -> "_ConcurrencyGate":
+        self.acquire()
+        return self
+
+    def __exit__(self, *_exc: Any) -> bool:
+        self.release()
+        return False
 
 
 class TaskManager:
@@ -33,7 +96,7 @@ class TaskManager:
         self._tasks: Dict[str, DownloadTask] = {}
         self._order: List[str] = []
         self._lock = threading.RLock()
-        self._sem = threading.Semaphore(self.max_concurrent)
+        self._sem = _ConcurrencyGate(self.max_concurrent)
         self._subs: List["queue.Queue"] = []
 
     # ---------------- 进度事件总线 ----------------
@@ -194,6 +257,14 @@ class TaskManager:
                 self._sem.release()
 
         threading.Thread(target=runner, name=f"run-{task.id}", daemon=True).start()
+
+    def set_max_concurrent(self, value: int) -> int:
+        """运行期调整「同时下载任务数」上限，排队中的任务立即按新上限放行。"""
+        with self._lock:
+            limit = max(1, min(64, int(value)))
+            self.max_concurrent = limit
+            self._sem.set_limit(limit)
+        return limit
 
     # ---------------- 查询 ----------------
     def get(self, task_id: str) -> Optional[TaskSnapshot]:

@@ -229,6 +229,9 @@ class BittorrentTask:
         self._last_pex = 0.0
         self._seed_deadline: Optional[float] = None
         self._served_requests = 0
+        # 取消并要求清理产物时置位：线程可能在 cancel() 之后才创建输出文件，
+        # 由 _run_guarded 收尾阶段再删一次，避免「取消后目录/文件被重建」。
+        self._delete_on_cancel = False
 
     # ---------------- 生命周期 ----------------
     def set_progress_callback(self, cb) -> None:
@@ -293,23 +296,35 @@ class BittorrentTask:
             thread.join(3.0)
         self.close()
         if delete_file and self.out_path:
-            self._remove_output()
+            self._delete_on_cancel = True
+            cleared = self._remove_output()
+            if not cleared and thread is not None and thread.is_alive():
+                # 传输线程仍在收尾（句柄未释放）：等它退出后再清一次
+                thread.join(5.0)
+                cleared = self._remove_output()
+                if not cleared and thread.is_alive():
+                    thread.join(5.0)
+                    self._remove_output()
         return self.status
 
-    def _remove_output(self) -> None:
-        """删除输出（BT 可能落在目录）；句柄滞后时重试，仍失败则保留文件。"""
+    def _remove_output(self) -> bool:
+        """删除输出（BT 可能落在目录）；句柄滞后时重试，返回是否已清理干净。"""
         target = self.out_path
+        ok = True
         if os.path.isdir(target):
             for name in os.listdir(target):
                 path = os.path.join(target, name)
                 if os.path.isfile(path):
-                    remove_with_retry(path)
+                    ok = remove_with_retry(path) and ok
             try:
                 os.rmdir(target)
             except OSError:
-                pass
+                ok = False
         elif os.path.isfile(target):
-            remove_with_retry(target)
+            ok = remove_with_retry(target)
+        if not os.path.exists(target):
+            ok = True
+        return ok
 
     # ---------------- 主流程 ----------------
     def _run_guarded(self) -> None:
@@ -330,6 +345,9 @@ class BittorrentTask:
                         th.join(2.0)
                     self._storage.close()
                     self._storage = None
+            # 取消并要求清理产物：线程晚于 cancel() 的删除动作才创建文件时在这里补删
+            if self._delete_on_cancel and self._stop.is_set():
+                self._remove_output()
             self._emit_progress(force=True)
             self._t_end = self._t_end or time.time()
 
@@ -345,7 +363,11 @@ class BittorrentTask:
     def _run(self) -> None:
         self._workers.clear()
         self._load_source()
+        if self._stop.is_set():      # 元数据阶段已被取消：不要再建目录/占位文件
+            return
         self._init_storage()
+        if self._stop.is_set():
+            return
         if self.verify_existing:
             self._verify_existing()
         if self._pieces.have >= self._pieces.done.__len__():
@@ -845,10 +867,12 @@ class BittorrentTask:
             conn.send_message(PIECE, PeerConnection.msg_piece(idx, begin, data))
         except (PeerError, OSError):
             return
-        self._upload_limiter.consume(len(data))
+        # 数据已经发出，先把统计记上再做限速等待：否则限速会阻塞在计数之前，
+        # 对端已收到 PIECE 而本地 served_requests 仍为 0，快照出现短暂不一致。
         with self._lock:
             self.uploaded += len(data)
             self._served_requests += 1
+        self._upload_limiter.consume(len(data))
 
     def _share_pex(self, conn: PeerConnection) -> None:
         """主动向对端分享已知 peer（含 PEX 收集到的），用于扩散可用节点。"""

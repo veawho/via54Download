@@ -10,14 +10,17 @@
   三平台都能跑；Linux/macOS 上带 shebang，可 ``chmod +x`` 后直接执行。
 * ``SHA256SUMS.txt``                        全部产物的校验和。
 
-可选 ``--binary``：额外调用 PyInstaller 生成**当前平台**的免 Python 单文件可执行
-（Windows: ``via54dl-<ver>-windows-x86_64.exe``）。PyInstaller 不支持交叉编译，
-Linux/macOS 的免 Python 可执行需在对应平台或 CI 上构建（见 .github/workflows/release.yml）。
+可选 ``--binary [cli|gui|all]``：额外调用 PyInstaller 生成**当前平台**的免 Python 可执行。
+默认 ``all``，同时产出桌面 GUI（``--windowed``，无控制台窗口）与命令行两个可执行
+（Windows: ``via54dl-gui-<ver>-windows-x86_64.exe`` / ``via54dl-<ver>-windows-x86_64.exe``）。
+PyInstaller 不支持交叉编译，Linux/macOS 产物需在对应平台或 CI 上构建
+（见 .github/workflows/release.yml）。
 
 用法::
 
     python scripts/build_release.py                # wheel + sdist + pyz
-    python scripts/build_release.py --binary       # 再加当前平台单文件可执行
+    python scripts/build_release.py --binary       # 再加 GUI + CLI 可执行（含桌面界面）
+    python scripts/build_release.py --binary gui   # 只加桌面 GUI 可执行
     python scripts/build_release.py --clean        # 先清空 dist/
 """
 from __future__ import annotations
@@ -149,8 +152,10 @@ def write_checksums(dist_dir: Path) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="via54Download 跨平台发布构建")
     parser.add_argument("--clean", action="store_true", help="构建前清空 dist/")
-    parser.add_argument("--binary", action="store_true",
-                        help="额外用 PyInstaller 构建当前平台的免 Python 单文件可执行")
+    parser.add_argument("--binary", nargs="?", const="all", default=None,
+                        choices=["cli", "gui", "all"],
+                        help="额外用 PyInstaller 构建当前平台的免 Python 可执行"
+                             "（默认 all：桌面 GUI + 命令行）")
     parser.add_argument("--out", default=str(DIST), help="输出目录，默认 dist/")
     args = parser.parse_args(argv)
 
@@ -171,9 +176,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.binary:
         sys.path.insert(0, str(SCRIPTS))
         import build_binary  # noqa: WPS433 (延迟导入便于 --binary 缺省时不要求 PyInstaller)
-        binary = build_binary.build(dist_dir)
-        if binary is not None:
-            artifacts.append(binary)
+        wanted = {"all": [False, True], "cli": [False], "gui": [True]}[args.binary]
+        for gui_flag in wanted:
+            binary = build_binary.build(dist_dir, gui=gui_flag)
+            if binary is not None:
+                artifacts.append(binary)
 
     sums = write_checksums(dist_dir)
 

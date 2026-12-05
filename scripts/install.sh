@@ -6,7 +6,8 @@
 #   sh install.sh <产物文件> [安装目录]   # 指定产物与安装目录（默认 ~/.local/bin）
 #
 # 说明：
-#   * 平台二进制（via54dl-<ver>-linux-x86_64 等）不依赖 Python，直接复制并 chmod +x；
+#   * 平台二进制不依赖 Python，直接复制并 chmod +x；若同目录有桌面程序
+#     （via54dl-gui-<ver>-<platform>-<arch>），会一并装为 via54download；
 #   * via54dl-<ver>.pyz 需要目标机有 python3（3.9+），会写入带 shebang 的可执行封装。
 set -eu
 
@@ -49,6 +50,23 @@ esac
 
 echo "已安装：$TARGET"
 "$TARGET" --version || true
+
+# 桌面程序（图形界面）一起装好，双击/命令行 via54download 直接开窗口
+GUI_SRC=""
+case "$SRC" in
+  *via54dl-gui-*) : ;;
+  *)
+    for candidate in ./via54dl-gui-*-linux-* ./via54dl-gui-*-macos-*; do
+      if [ -f "$candidate" ]; then GUI_SRC="$candidate"; break; fi
+    done
+    ;;
+esac
+
+if [ -n "$GUI_SRC" ]; then
+  cp "$GUI_SRC" "$DEST/via54download"
+  chmod 755 "$DEST/via54download"
+  echo "已安装桌面程序：$DEST/via54download"
+fi
 
 case ":$PATH:" in
   *":$DEST:"*) : ;;

@@ -346,11 +346,32 @@ class DownloadTask:
             self.close()      # 兜底：线程未在窗口内收尾时由调用方释放句柄
         self._save_control()
         if self._delete_on_cancel:
-            remove_with_retry(self.out_path)
+            removed = remove_with_retry(self.out_path)
+            if not removed and thread is not None and thread.is_alive():
+                # 下载线程还没真正退出时文件句柄仍被占用：等它收尾后再删一次
+                thread.join(5.0)
+                removed = remove_with_retry(self.out_path)
+                if not removed and thread.is_alive():
+                    thread.join(5.0)
+                    removed = remove_with_retry(self.out_path, attempts=20, delay=0.2)
             remove_with_retry(self.ctl_path)
-            if not still_running:
-                self._delete_on_cancel = False   # 已彻底收尾，无需线程补删
+            # 注意：这里不清除 _delete_on_cancel。线程可能刚好晚于本次删除才创建
+            # 输出文件（写入路径的打开动作为延迟发生的），保留标记让 _run_guarded
+            # 的 finally 再兜底删一次，避免「取消后文件又被重建」。
         return self.status
+
+    def _open_writer(self, total_size: Optional[int]):
+        """在锁内完成「取消判定 + 打开输出文件」。
+
+        取消与创建输出文件必须互斥：否则 cancel(delete_file=True) 删完文件后，
+        下载线程仍可能把文件重新创建出来（Windows/任意平台上都会表现为残留）。
+        """
+        with self._lock:
+            if self._stop.is_set() or self.status == CANCELED:
+                return None
+            writer = _FileWriter(self.out_path, total_size)
+            self._writer = writer
+            return writer
 
     # ---------------- 主流程 ----------------
     def _run_guarded(self) -> None:
@@ -360,7 +381,9 @@ class DownloadTask:
             with self._lock:
                 if self.status != CANCELED:
                     self.status = ERROR
-                    self.error = str(exc)
+                    # 兜底：个别 OSError/ValueError 的 str() 为空，
+                    # 直接写空串会让用户只看到「失败」却没有任何原因。
+                    self.error = str(exc) or type(exc).__name__
                     self._t_end = time.time()
         except Exception as exc:  # pragma: no cover - 兜底不吞栈
             with self._lock:
@@ -380,17 +403,43 @@ class DownloadTask:
                     remove_with_retry(self.ctl_path)
                 self._delete_on_cancel = False
 
+    def _probe_with_retry(self, proxy) -> Optional[ProbeInfo]:
+        """探测主源，遇到可重试错误或瞬时网络故障时退避重试。
+
+        本地/远端服务在瞬时高负载下可能短暂拒绝连接，这并不代表链接失效；
+        直接判 ERROR 会让用户看到无故失败。取消时返回 None。
+        """
+        attempts = 0
+        while True:
+            if self._stop.is_set():
+                return None
+            fetcher = Fetcher(self.url, self.headers, proxy)
+            try:
+                info = fetcher.probe()
+            except (RetryableError, OSError) as exc:
+                attempts += 1
+                if attempts >= max(4, config.MAX_RETRIES):
+                    raise
+                delay = min(config.RETRY_BACKOFF_CAP,
+                            config.RETRY_BACKOFF_BASE * (2 ** min(attempts, 6)))
+                time.sleep(delay + random.uniform(0, 0.2))
+                if self._stop.is_set():
+                    return None
+                self.error = f"探测重试中（{attempts}）：{exc}"
+                continue
+            finally:
+                fetcher.close()
+            return info
+
     def _run(self) -> None:
         if self._stop.is_set():
             return
         proxy = self.proxy_spec
 
-        # 1) 探测主源
-        primary_fetcher = Fetcher(self.url, self.headers, proxy)
-        try:
-            info = primary_fetcher.probe()
-        finally:
-            primary_fetcher.close()
+        # 1) 探测主源（瞬时网络/服务端错误退避重试，不直接判任务失败）
+        info = self._probe_with_retry(proxy)
+        if info is None:      # 已取消
+            return
         self._apply_probe(info)
         if self._stop.is_set():
             return
@@ -425,7 +474,8 @@ class DownloadTask:
         if self._writer is not None:
             self._writer.close()
             self._writer = None
-        self._writer = _FileWriter(self.out_path, self.total_size)
+        if self._open_writer(self.total_size) is None:
+            return
 
         # 6) 并发控制器
         ceiling = self.requested_connections
@@ -503,9 +553,10 @@ class DownloadTask:
     def _run_single(self, proxy: Optional[ProxySpec]) -> None:
         if self._stop.is_set():
             return
+        writer = self._open_writer(None)
+        if writer is None:
+            return
         fetcher = Fetcher(self.url, self.headers, proxy)
-        writer = _FileWriter(self.out_path, None)
-        self._writer = writer
         offset = 0
         self._t_last = time.monotonic()
         try:
@@ -597,6 +648,10 @@ class DownloadTask:
             self._abort[cid] = False
         deadline_start = time.monotonic()
         written = 0
+        writer = self._writer
+        if writer is None:
+            self._settle_abort(cid, start, written, end)
+            return False, "写入句柄已关闭", True, 0.0
         try:
             fetcher = self._fetcher_for(src, proxy, worker)
             for data in fetcher.iter_range(start, end):
@@ -608,7 +663,7 @@ class DownloadTask:
                 if self._pause_req.is_set() or self._abort.get(cid):
                     self._settle_abort(cid, start, written, end)
                     return False, "暂停或回收", True, 0.0
-                if not self._writer.write_at(start + written, data):  # type: ignore[union-attr]
+                if not writer.write_at(start + written, data):
                     self._settle_abort(cid, start, written, end)
                     return False, "写入句柄已关闭", True, 0.0
                 written += len(data)
@@ -642,9 +697,15 @@ class DownloadTask:
             self._pool.report_error(src, retryable=True)
             self._last_throttle_status = int(getattr(exc, "status", 0) or 0)
             return False, str(exc), True, float(getattr(exc, "retry_after", 0.0) or 0.0)
-        except (FatalHTTPError, OSError, ValueError) as exc:
+        except (FatalHTTPError, ValueError) as exc:
             self._settle_abort(cid, start, written, end)
             self._pool.report_error(src, retryable=False)
+            return False, str(exc), False, 0.0
+        except OSError as exc:
+            # 连接重置 / 超时 / 服务器拒绝等属于瞬时网络故障：只让源短暂冷却，
+            # 不能直接判死（判死会让单源任务立刻变成 error，网络一抖就失败）。
+            self._settle_abort(cid, start, written, end)
+            self._pool.report_error(src, retryable=True)
             return False, str(exc), True, 0.0
         finally:
             with self._lock:

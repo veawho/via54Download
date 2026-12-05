@@ -8,8 +8,10 @@ PyInstaller 不支持交叉编译，所以：
 
 用法::
 
-    python scripts/build_binary.py            # 单文件（onefile），输出到 dist/
+    python scripts/build_binary.py            # 单文件（onefile）CLI，输出到 dist/
     python scripts/build_binary.py --onedir    # 目录形式，启动更快
+    python scripts/build_binary.py --gui       # 打包桌面 GUI（Windows 无控制台窗口）
+    python scripts/build_binary.py --all       # CLI 与 GUI 两个产物都打
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 ENTRY = Path(__file__).resolve().parent / "cli_entry.py"
+GUI_ENTRY = Path(__file__).resolve().parent / "gui_entry.py"
 
 
 def read_version() -> str:
@@ -45,7 +48,7 @@ def platform_tag() -> tuple[str, str]:
     return name, arch
 
 
-def build(dist_dir: Path | None = None, onefile: bool = True) -> Path | None:
+def build(dist_dir: Path | None = None, onefile: bool = True, gui: bool = False) -> Path | None:
     dist_dir = Path(dist_dir or DIST).resolve()
     dist_dir.mkdir(parents=True, exist_ok=True)
 
@@ -59,26 +62,28 @@ def build(dist_dir: Path | None = None, onefile: bool = True) -> Path | None:
     version = read_version()
     platform_name, arch = platform_tag()
     exe_suffix = ".exe" if platform_name == "windows" else ""
+    entry = GUI_ENTRY if gui else ENTRY
+    name = "via54dl-gui" if gui else "via54dl"
     work = Path(tempfile.mkdtemp(prefix="via54dl-pyinstaller-"))
     try:
         args = [
-            str(ENTRY),
-            "--name", "via54dl",
+            str(entry),
+            "--name", name,
             "--distpath", str(work / "dist"),
             "--workpath", str(work / "build"),
             "--specpath", str(work),
             "--paths", str(ROOT),
             "--collect-submodules", "via54dl",
-            "--console",
+            "--windowed" if gui else "--console",
             "--noconfirm",
             "--clean",
             "--onefile" if onefile else "--onedir",
         ]
         pyinstaller_main.run(args)
-        produced = work / "dist" / f"via54dl{exe_suffix}"
+        produced = work / "dist" / f"{name}{exe_suffix}"
         if not produced.exists():
             raise SystemExit(f"PyInstaller 未生成预期产物：{produced}")
-        target = dist_dir / f"via54dl-{version}-{platform_name}-{arch}{exe_suffix}"
+        target = dist_dir / f"{name}-{version}-{platform_name}-{arch}{exe_suffix}"
         shutil.copy2(produced, target)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -90,9 +95,16 @@ def build(dist_dir: Path | None = None, onefile: bool = True) -> Path | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="构建当前平台的 via54Download 单文件可执行")
     parser.add_argument("--onedir", action="store_true", help="使用目录模式而非单文件")
+    parser.add_argument("--gui", action="store_true", help="只构建桌面 GUI（Windows 无控制台窗口）")
+    parser.add_argument("--all", action="store_true", help="同时构建 CLI 与 GUI 两个产物")
     parser.add_argument("--out", default=str(DIST), help="输出目录，默认 dist/")
     args = parser.parse_args(argv)
-    build(Path(args.out), onefile=not args.onedir)
+    onefile = not args.onedir
+    if args.all:
+        build(Path(args.out), onefile=onefile, gui=False)
+        build(Path(args.out), onefile=onefile, gui=True)
+    else:
+        build(Path(args.out), onefile=onefile, gui=args.gui)
     return 0
 
 

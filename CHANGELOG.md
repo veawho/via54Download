@@ -1,0 +1,81 @@
+# 变更日志
+
+本项目遵循语义化版本。日期为发布日。
+
+## 2.4.2 — 2026-12-05
+
+### 新增
+
+- 任务菜单新增「全部暂停」「全部继续」，支持批量控制正在下载与排队中的任务。
+- 探测阶段加入退避重试：主源瞬时拒绝连接/返回可重试错误时不再直接把任务判为失败，
+  而是按指数退避重试（最多 `max(4, MAX_RETRIES)` 次），期间的失败原因写进任务信息。
+
+### 修复
+
+- 取消并删除文件时，若下载线程尚未退出（Windows 句柄未释放），`cancel()` 会继续等待线程收尾
+  后再重试删除，直到产物真正消失，避免「取消后文件残留」。
+- `remove_with_retry` 的默认重试窗口从 25×80ms 放宽到 40×100ms，高负载下更不容易误判失败。
+- BT 上传统计在数据发出后立即累加，限速等待不再阻塞计数，避免快照出现
+  「对端已收到 PIECE 但 served_requests 仍为 0」的短暂不一致。
+- `_remove_output()` 现在返回是否清理干净，供取消流程判断是否需要二次清理。
+
+### 测试
+
+- 全量测试 115 项通过（`OK (skipped=7)`）；桌面窗口级测试 14 项通过
+  （`$env:VIA54_RUN_GUI_TESTS="1"; python -m unittest tests.test_gui`）。
+
+## 2.4.1 — 2026-12-05
+
+### 新增：真正的桌面程序
+
+- 新增 `via54dl/gui.py`：基于标准库 Tkinter 的桌面下载器窗口，零第三方依赖。
+  - 任务表格：文件名、大小、进度条、速度、剩余时间、连接数、协议、状态；行内实时刷新。
+  - 工具栏：新建下载、粘贴链接、暂停、继续、移除、重新下载、删除文件、打开文件、打开目录、清空已完成、设置。
+  - 右键菜单与快捷键，可复制链接、定位文件、重试失败任务。
+  - 新建下载对话框：多链接批量粘贴（自动识别 http/https/ftp/magnet/ed2k/.torrent/.metalink）、保存目录、自定义文件名、连接数、限速、代理。
+  - 设置对话框：默认下载目录、连接数、并发任务上限、全局限速、代理、剪贴板链接监听、完成提示、窗口尺寸记忆。
+  - 下载历史（`history.json`）与配置（`gui.json`）持久化到用户配置目录。
+  - 状态栏显示任务总数、活跃数、总速度、连接数。
+- 不带子命令启动即进入图形界面：`via54dl`、`python -m via54dl`；
+  也可显式 `via54dl gui -d D:\Downloads "链接"` 启动并把链接预填进新建下载框。
+- 新增 `via54dl-gui` 命令行入口（`[project.gui-scripts]`），安装 wheel 后可直接调起窗口。
+
+### 新增：桌面产物打包
+
+- `scripts/gui_entry.py`：`--windowed` 打包入口，无控制台黑框；异常写入
+  `%LOCALAPPDATA%\via54dl\gui-error.log` 并弹框提示，避免"双击没反应"。
+- `scripts/build_binary.py --gui / --all`：构建桌面程序（`via54dl-gui-*`）与命令行程序（`via54dl-*`）。
+- `scripts/build_release.py --binary [cli|gui|all]`：发布构建默认同时产出两类可执行。
+- `scripts/install.ps1`：安装桌面程序为 `via54Download.exe`，自动创建开始菜单与桌面快捷方式；
+  `-NoShortcuts` 跳过，`-AddToPath` 登记 `via54dl` 命令。
+- `scripts/install.sh`：Linux/macOS 同时安装 `via54dl` 与 `via54download`。
+- CI：`release.yml` 各平台构建桌面 GUI + 命令行两类产物并随 Release 发布。
+
+### 修复
+
+- 运行期可调整并发上限：`TaskManager` 用 `_ConcurrencyGate` 取代固定 `Semaphore`，新增
+  `set_max_concurrent()`，设置对话框改并发即时生效。
+- 取消/删除后输出文件被重建的竞态：
+  - `DownloadTask.cancel()` 保留 `_delete_on_cancel` 标记，`_run_guarded` 兜底再删一次；
+  - 新增 `_open_writer()` 在锁内判定取消状态，避免"检查未取消→打开文件"空隙；
+  - BT 任务同样在 `_run_guarded` 收尾与初始化关键点检查取消标记。
+- 单源任务遇瞬时网络错误被误判为任务失败：`OSError` 改为可重试（仅标记源短暂不可用），
+  不再把唯一源永久移出源池。
+- `_fetch_span()` 在写入句柄被关闭后仍访问 `self._writer` 导致 `AttributeError`：改用局部引用并提前返回。
+
+### 测试
+
+- 新增 `tests/test_gui.py`：界面构造、链接解析、设置读写、历史存储、真实 HTTP 下载落盘、
+  暂停/继续、移除、对话框校验等 14 项；窗口级用例由 `VIA54_RUN_GUI_TESTS=1` 开启，
+  默认跳过以免影响无人值守测试。弹窗在测试中被打桩，不会阻塞进程。
+- 全量测试 115 项通过（连续多轮）。
+
+## 2.4.0 — 2026-12-05
+
+- 跨平台打包与分发：wheel、sdist、zipapp、平台单文件可执行，GitHub Actions 三平台矩阵发布。
+- 版本号在 `pyproject.toml`、`via54dl/__init__.py`、`api_server.API_VERSION`、
+  `browser-extension/manifest.json` 之间保持一致，`verify_release.py` 自检。
+
+## 2.3.0
+
+- 补齐 eD2K 协议：链接解析、服务器取源、块级下载、MD4 分块校验、断点续传、多源。
