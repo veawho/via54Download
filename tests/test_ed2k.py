@@ -64,9 +64,9 @@ class FakeEd2kServer(threading.Thread):
                 conn, _ = self.sock.accept()
             except OSError:
                 return
-            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+            threading.Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
 
-    def _handle(self, conn):
+    def _serve_conn(self, conn):
         try:
             while True:
                 pkt = recv_packet(conn)
@@ -120,9 +120,9 @@ class FakeEd2kPeer(threading.Thread):
                 conn, _ = self.sock.accept()
             except OSError:
                 return
-            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+            threading.Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
 
-    def _handle(self, conn):
+    def _serve_conn(self, conn):
         try:
             while True:
                 pkt = recv_packet(conn)
