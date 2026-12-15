@@ -106,6 +106,108 @@ def _windows_system_proxy() -> Optional[str]:
         return None
 
 
+def _windows_proxy_override() -> str:
+    """读取 Windows Internet Settings 中的 ProxyOverride。"""
+    if os.name != "nt":
+        return ""
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ) as key:
+            val, _ = winreg.QueryValueEx(key, "ProxyOverride")
+            return str(val or "").strip()
+    except OSError:
+        return ""
+
+
+def _strip_host_port(entry: str) -> str:
+    item = entry.strip().lower()
+    if not item:
+        return ""
+    if item.startswith("["):
+        end = item.find("]")
+        if end != -1:
+            return item[1:end]
+    # Preserve bare IPv6 literals, strip host:port otherwise
+    if item.count(":") == 1 and "/" not in item:
+        item = item.split(":", 1)[0]
+    return item
+
+
+def _match_bypass_rule(host: str, rule: str) -> bool:
+    import fnmatch
+    import ipaddress
+
+    item = rule.strip().lower()
+    if not item:
+        return False
+    if item == "*":
+        return True
+    if item == "<local>":
+        if "." not in host:
+            return True
+        try:
+            ip = ipaddress.ip_address(host)
+            return ip.is_loopback or ip.is_private or ip.is_link_local
+        except ValueError:
+            return host.endswith(".local")
+
+    pattern = _strip_host_port(item)
+    if not pattern:
+        return False
+
+    if "/" in pattern:
+        try:
+            net = ipaddress.ip_network(pattern, strict=False)
+            ip = ipaddress.ip_address(host)
+            return ip in net
+        except ValueError:
+            return False
+
+    if "*" in pattern or "?" in pattern:
+        return fnmatch.fnmatch(host, pattern)
+
+    if pattern.startswith("."):
+        return host == pattern[1:] or host.endswith(pattern)
+
+    return host == pattern or host.endswith("." + pattern)
+
+
+def _should_bypass_proxy(host: str, use_system: bool = True) -> bool:
+    """回环地址、局域网私有地址以及 NO_PROXY / Windows ProxyOverride 匹配时绕过代理。"""
+    import ipaddress
+
+    h = (host or "").strip().strip("[]").lower()
+    if not h:
+        return True
+    if h == "localhost" or h.endswith(".localhost") or h.endswith(".local"):
+        return True
+
+    try:
+        ip = ipaddress.ip_address(h)
+        if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_unspecified:
+            return True
+    except ValueError:
+        pass
+
+    env_no_proxy = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+    if env_no_proxy:
+        for rule in env_no_proxy.replace(";", ",").split(","):
+            if _match_bypass_rule(h, rule):
+                return True
+
+    if use_system:
+        override = _windows_proxy_override()
+        if override:
+            for rule in override.replace(",", ";").split(";"):
+                if _match_bypass_rule(h, rule):
+                    return True
+
+    return False
+
+
 def resolve_proxy(url: str, explicit: Optional[str] = None,
                   use_system: bool = True) -> Optional[ProxySpec]:
     """解析应使用的代理：显式参数 > 环境变量 > Windows 系统代理。"""
@@ -114,7 +216,12 @@ def resolve_proxy(url: str, explicit: Optional[str] = None,
             return None
         return _parse_proxy_string(explicit)
 
-    scheme = (urllib.parse.urlsplit(url).scheme or "http").lower()
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    if _should_bypass_proxy(host, use_system=use_system):
+        return None
+
+    scheme = (parts.scheme or "http").lower()
     env_keys = (["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
                 if scheme == "https" else
                 ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"])

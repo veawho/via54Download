@@ -269,6 +269,178 @@ class HandoffApiTest(unittest.TestCase):
             self.assertIn("X-API-Token",
                           resp.headers.get("Access-Control-Allow-Headers") or "")
 
+    def test_collision_renames_output_file(self):
+        import os
+        p1 = os.path.join(self.mgr.default_dir, "collide.bin")
+        with open(p1, "wb") as fh:
+            fh.write(b"existing")
+        res = self._post({
+            "url": f"http://127.0.0.1:{self.src_port}/collide.bin",
+            "filename": "collide.bin",
+            "cookie": "SESSION=via54",
+        })
+        self.assertTrue(res["ok"], res)
+        task = res["data"]
+        self.assertTrue(task["out_path"].endswith("collide (1).bin"), task["out_path"])
+        final = self.mgr.wait(task["id"], timeout=60)
+        self.assertEqual(final.status, COMPLETED, final.error)
+        self.assertTrue(os.path.exists(p1))
+
+
+class ProxyBypassAndUIControlTest(unittest.TestCase):
+    def test_loopback_and_lan_bypass_env_proxy(self):
+        import os
+        from unittest import mock
+        from via54dl.netutil import resolve_proxy
+
+        fake_env = {
+            "HTTP_PROXY": "http://127.0.0.1:49642",
+            "HTTPS_PROXY": "http://127.0.0.1:49642",
+        }
+        with mock.patch.dict(os.environ, fake_env, clear=False):
+            for local_url in (
+                "http://127.0.0.1:8770/health",
+                "http://localhost:8080/test.zip",
+                "http://10.0.0.197:5000/share.iso",
+                "http://192.168.1.10/file.bin",
+                "http://my-nas.local/data.tar",
+            ):
+                self.assertIsNone(resolve_proxy(local_url, use_system=False), local_url)
+            ext_spec = resolve_proxy("http://example.com/archive.zip", use_system=False)
+            self.assertIsNotNone(ext_spec)
+            self.assertEqual(ext_spec.port, 49642)
+            explicit_spec = resolve_proxy("http://127.0.0.1:9000/x",
+                                          explicit="http://127.0.0.1:8888",
+                                          use_system=False)
+            self.assertIsNotNone(explicit_spec)
+            self.assertEqual(explicit_spec.port, 8888)
+
+    def test_ui_show_and_settings_provider(self):
+        import tempfile
+        from via54dl.api_server import DownloadHTTPServer
+        from via54dl.manager import TaskManager
+
+        events = []
+        shown = []
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = TaskManager(default_dir=tmp)
+            srv = DownloadHTTPServer(
+                mgr,
+                host="127.0.0.1",
+                port=0,
+                settings_provider=lambda: {"connections": 4, "rate_limit_kb": 128},
+                on_handoff=lambda d: events.append(d),
+                on_show_ui=lambda act: shown.append(act),
+            )
+            host, port = srv.start(background=True)
+            base = f"http://{host}:{port}"
+            try:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(f"{base}/health", timeout=5) as resp:
+                    health = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(health["data"]["ui_control"])
+
+                req = urllib.request.Request(
+                    f"{base}/v1/ui/show",
+                    data=json.dumps({"action": "show"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with opener.open(req, timeout=5) as resp:
+                    ui_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(ui_res["ok"])
+                self.assertTrue(ui_res["data"]["ui_attached"])
+                self.assertEqual(shown, ["show"])
+            finally:
+                srv.stop()
+                mgr.cleanup()
+
+    def test_mime_extension_inference_and_unicode_names(self) -> None:
+        from via54dl.handoff import parse_handoff
+
+        r_mp3 = parse_handoff({
+            "url": "https://music.example/stream?id=99",
+            "filename": "周杰伦 - 稻香",
+            "mime": "audio/mpeg",
+        })
+        self.assertEqual(r_mp3.filename, "周杰伦 - 稻香.mp3")
+
+        r_webp = parse_handoff({
+            "url": "https://img.example/photo",
+            "mime": "image/webp",
+        })
+        self.assertEqual(r_webp.filename, "photo.webp")
+
+        r_noname_pdf = parse_handoff({
+            "url": "https://doc.example/",
+            "mime": "application/pdf",
+        })
+        self.assertEqual(r_noname_pdf.filename, "download.pdf")
+
+        r_explicit = parse_handoff({
+            "url": "https://cdn.example/data",
+            "filename": "archive.bin",
+            "mime": "video/mp4",
+        })
+        self.assertEqual(r_explicit.filename, "archive.bin")
+
+    def test_extensionless_out_path_not_nested_directory(self) -> None:
+        import http.server
+        import os
+        import tempfile
+        import threading
+        from via54dl.api_server import DownloadHTTPServer
+        from via54dl.engine import COMPLETED
+        from via54dl.manager import TaskManager
+
+        png_payload = b"\x89PNG\r\n\x1a\n" + b"\x00" * 512
+
+        class ImgHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+            def do_HEAD(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(png_payload)))
+                self.end_headers()
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(png_payload)))
+                self.end_headers()
+                self.wfile.write(png_payload)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ImgHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                mgr = TaskManager(default_dir=tmp)
+                api = DownloadHTTPServer(mgr, host="127.0.0.1", port=0)
+                host, port = api.start(background=True)
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                try:
+                    req = urllib.request.Request(
+                        f"http://{host}:{port}/v1/handoff",
+                        data=json.dumps({
+                            "url": f"http://127.0.0.1:{srv.server_address[1]}/modules/514499033",
+                            "filename": "514499033",
+                        }).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with opener.open(req, timeout=10) as resp:
+                        res = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(res["ok"], res)
+                    expected_path = os.path.join(tmp, "514499033")
+                    self.assertEqual(os.path.abspath(res["data"]["out_path"]), os.path.abspath(expected_path))
+                    final = mgr.wait(res["data"]["id"], timeout=15)
+                    self.assertEqual(final.status, COMPLETED, final.error)
+                    self.assertTrue(os.path.isfile(expected_path))
+                finally:
+                    api.stop()
+                    mgr.cleanup()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

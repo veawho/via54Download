@@ -420,7 +420,9 @@ class GuiWindowTest(unittest.TestCase):
                     "use_system_proxy": True,
                 })
             self.assertTrue(self._pump(20, lambda: sum(
-                1 for r in self.app._rows if r["raw"].get("status") == "downloading") >= 1))
+                1 for r in self.app._rows
+                if r["raw"].get("status") in ("downloading", "pending")) >= 2
+                and self.app._ui_queue.empty()))
 
             self.app.pause_all()
             self.assertTrue(self._pump(20, lambda: all(

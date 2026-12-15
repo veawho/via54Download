@@ -36,12 +36,14 @@ except Exception as exc:  # pragma: no cover - 取决于运行环境
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from . import __version__, config
+from .api_server import DownloadHTTPServer
 from .btengine import is_torrent_source
 from .ed2klink import is_ed2k_source
 from .engine import (CANCELED, COMPLETED, DOWNLOADING, ERROR, PAUSED, PENDING,
                      human_size, human_speed, suggest_filename)
 from .manager import TaskManager
 from .metalink import is_metalink_source
+from .tray import WindowsTrayIcon, is_autostart_enabled, set_autostart
 
 # tkinter 不可用时用 object 占位，保证模块可以被导入、CLI 能给出可读提示
 _TkRoot = tk.Tk if tk is not None else object
@@ -51,6 +53,56 @@ APP_NAME = "via54Download"
 REFRESH_MS = 400          # UI 轮询间隔（毫秒）
 UI_QUEUE_MS = 200         # 工作线程消息回收间隔（毫秒）
 HISTORY_LIMIT = 300       # 历史任务保留条数
+
+# via54Lab OS (Marvis x macOS x iOS Liquid Glass HIG) Light / Dark 调色板
+PALETTES: Dict[str, Dict[str, Any]] = {
+    "light": {
+        "bg": "#F5F6F8",
+        "card": "#FFFFFF",
+        "subtle": "#EEF0F4",
+        "border": "#E2E5EB",
+        "border_strong": "#D5D9E0",
+        "text": "#111318",
+        "text_secondary": "#4B5565",
+        "text_muted": "#7A8496",
+        "accent": "#0866FF",
+        "accent_hover": "#0052D9",
+        "accent_soft": "#E6F0FF",
+        "input_bg": "#FFFFFF",
+        "status": {
+            PENDING: "#7A8496",
+            DOWNLOADING: "#0866FF",
+            PAUSED: "#9A5500",
+            COMPLETED: "#167934",
+            CANCELED: "#7A8496",
+            ERROR: "#B42318",
+            "stopped": "#4B5565",
+        },
+    },
+    "dark": {
+        "bg": "#111215",
+        "card": "#1D1E22",
+        "subtle": "#25272D",
+        "border": "#2C2E35",
+        "border_strong": "#383B44",
+        "text": "#F5F7FA",
+        "text_secondary": "#A8B0BE",
+        "text_muted": "#768092",
+        "accent": "#0A84FF",
+        "accent_hover": "#409CFF",
+        "accent_soft": "#19304D",
+        "input_bg": "#15161A",
+        "status": {
+            PENDING: "#768092",
+            DOWNLOADING: "#0A84FF",
+            PAUSED: "#FFC057",
+            COMPLETED: "#6CE48A",
+            CANCELED: "#768092",
+            ERROR: "#FF827A",
+            "stopped": "#A8B0BE",
+        },
+    },
+}
 
 # 任务状态 → 中文文案 / 行前景色
 STATUS_TEXT = {
@@ -62,16 +114,47 @@ STATUS_TEXT = {
     ERROR: "出错",
     "stopped": "已停止",
 }
-STATUS_STYLE = {
-    PENDING: "#6b7280",
-    DOWNLOADING: "#1d4ed8",
-    PAUSED: "#b45309",
-    COMPLETED: "#15803d",
-    CANCELED: "#6b7280",
-    ERROR: "#b91c1c",
-    "stopped": "#6b7280",
-}
-PROTOCOL_TEXT = {"http": "HTTP", "bt": "BT", "ed2k": "eD2K"}
+STATUS_STYLE = dict(PALETTES["light"]["status"])
+
+
+def _detect_os_dark_mode() -> bool:
+    """检测操作系统浅色/深色偏好，失败时安全回退为浅色。"""
+    if sys.platform.startswith("win"):
+        try:
+            import winreg
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+                return int(val) == 0
+        except Exception:
+            return False
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(
+                ["defaults", "read", "-g", "AppleInterfaceStyle"],
+                stderr=subprocess.DEVNULL,
+                timeout=0.5,
+            )
+            return b"Dark" in out
+        except Exception:
+            return False
+    return False
+
+
+def resolve_theme_name(theme: Optional[str] = None) -> str:
+    """将 'auto' / 'light' / 'dark' 解析为实际调色板名称。"""
+    val = str(theme or "auto").strip().lower()
+    if val in ("light", "dark"):
+        return val
+    return "dark" if _detect_os_dark_mode() else "light"
+
+
+def resolve_palette(theme: Optional[str] = None) -> Dict[str, Any]:
+    """返回指定主题或系统主题对应的 via54Lab OS 调色板。"""
+    return PALETTES[resolve_theme_name(theme)]
+PROTOCOL_TEXT = {"http": "HTTP", "hls": "HLS", "torrent": "BT", "bt": "BT", "ed2k": "eD2K"}
 
 # 可识别的下载链接：HTTP/FTP、磁力、eD2K
 LINK_RE = re.compile(
@@ -141,6 +224,14 @@ class GuiSettings:
         "watch_clipboard": True,
         "notify_on_done": True,
         "window_geometry": "1180x720",
+        "api_enabled": True,
+        "api_host": config.API_HOST,
+        "api_port": config.API_PORT,
+        "api_token": "",
+        "close_to_tray": True,
+        "start_minimized": False,
+        "auto_start": False,
+        "theme": "auto",
     }
 
     def __init__(self, path: Optional[str] = None):
@@ -193,6 +284,15 @@ class GuiSettings:
         if not re.fullmatch(r"\d+x\d+(\+-?\d+\+-?\d+)?", geometry):
             geometry = "1180x720"
         d["window_geometry"] = geometry
+        d["api_enabled"] = bool(d.get("api_enabled", True))
+        d["api_host"] = str(d.get("api_host") or config.API_HOST).strip() or config.API_HOST
+        d["api_port"] = _clamp_int(d.get("api_port"), 1024, 65535, config.API_PORT)
+        d["api_token"] = str(d.get("api_token") or "").strip()
+        d["close_to_tray"] = bool(d.get("close_to_tray", True))
+        d["start_minimized"] = bool(d.get("start_minimized", False))
+        d["auto_start"] = bool(d.get("auto_start", False))
+        theme = str(d.get("theme") or "auto").strip().lower()
+        d["theme"] = theme if theme in ("auto", "light", "dark") else "auto"
 
     # ---- 便捷属性 ----
     @property
@@ -418,7 +518,7 @@ class AddDownloadDialog(_TkToplevel):
         self.title("新建下载")
         self.transient(master)
         self.resizable(True, False)
-        self.configure(padx=0, pady=0)
+        self.configure(padx=0, pady=0, background=master.palette["bg"])
 
         body = ttk.Frame(self, padding=(14, 12))
         body.pack(fill="both", expand=True)
@@ -429,8 +529,15 @@ class AddDownloadDialog(_TkToplevel):
         text_frame = ttk.Frame(body)
         text_frame.grid(row=1, column=0, columnspan=3, sticky="nsew", pady=(6, 10))
         text_frame.columnconfigure(0, weight=1)
-        self.text = tk.Text(text_frame, height=5, wrap="none", font=master.font_mono,
-                            relief="solid", borderwidth=1, undo=True)
+        p = master.palette
+        self.text = tk.Text(
+            text_frame, height=5, wrap="none", font=master.font_mono,
+            relief="flat", borderwidth=1, highlightthickness=1,
+            highlightbackground=p["border_strong"], highlightcolor=p["accent"],
+            background=p["input_bg"], foreground=p["text"],
+            insertbackground=p["text"], selectbackground=p["accent_soft"],
+            selectforeground=p["text"], undo=True,
+        )
         self.text.grid(row=0, column=0, sticky="nsew")
         tscroll = ttk.Scrollbar(text_frame, orient="vertical", command=self.text.yview)
         tscroll.grid(row=0, column=1, sticky="ns")
@@ -449,8 +556,8 @@ class AddDownloadDialog(_TkToplevel):
         ttk.Entry(body, textvariable=self.name_var).grid(row=3, column=1, columnspan=2,
                                                          sticky="ew", padx=(8, 0), pady=3)
         ttk.Label(body, text="（可选，仅单个链接生效；留空按服务器建议命名）",
-                  font=master.font_small, foreground="#6b7280").grid(row=4, column=1, columnspan=2,
-                                                                     sticky="w", padx=(8, 0))
+                  font=master.font_small, foreground=p["text_muted"]).grid(row=4, column=1, columnspan=2,
+                                                                           sticky="w", padx=(8, 0))
 
         opts = ttk.Frame(body)
         opts.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(10, 0))
@@ -462,7 +569,7 @@ class AddDownloadDialog(_TkToplevel):
         self.rate_var = tk.StringVar(value=str(int(settings.data.get("rate_limit_kb") or 0)))
         ttk.Entry(opts, textvariable=self.rate_var, width=8).pack(side="left", padx=(6, 16))
         ttk.Label(opts, text="0 = 不限", font=master.font_small,
-                  foreground="#6b7280").pack(side="left")
+                  foreground=p["text_muted"]).pack(side="left")
 
         proxy_row = ttk.Frame(body)
         proxy_row.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(8, 0))
@@ -475,8 +582,8 @@ class AddDownloadDialog(_TkToplevel):
 
         buttons = ttk.Frame(body)
         buttons.grid(row=7, column=0, columnspan=3, sticky="e", pady=(14, 0))
-        ttk.Button(buttons, text="取消", command=self.destroy).pack(side="right")
-        ttk.Button(buttons, text="开始下载", command=self._on_ok).pack(side="right", padx=(0, 8))
+        ttk.Button(buttons, text="取消", command=self.destroy, style="Tool.TButton").pack(side="right")
+        ttk.Button(buttons, text="开始下载", command=self._on_ok, style="Primary.TButton").pack(side="right", padx=(0, 8))
 
         self.text.focus_set()
         self.bind("<Escape>", lambda _e: self.destroy())
@@ -545,6 +652,7 @@ class SettingsDialog(_TkToplevel):
         self.title("设置")
         self.transient(master)
         self.resizable(False, False)
+        self.configure(background=master.palette["bg"])
 
         body = ttk.Frame(self, padding=(14, 12))
         body.pack(fill="both", expand=True)
@@ -583,11 +691,27 @@ class SettingsDialog(_TkToplevel):
         self.notify_var = tk.BooleanVar(value=settings.data.get("notify_on_done", True))
         ttk.Checkbutton(body, text="任务完成时提示", variable=self.notify_var).grid(
             row=6, column=1, sticky="w", padx=(8, 0))
+        self.tray_var = tk.BooleanVar(value=settings.data.get("close_to_tray", True))
+        ttk.Checkbutton(body, text="关闭窗口时最小化到系统托盘（后台运行）",
+                        variable=self.tray_var).grid(row=7, column=1, sticky="w", padx=(8, 0))
+        auto_default = bool(settings.data.get("auto_start", False))
+        if os.name == "nt" and os.environ.get("VIA54_DISABLE_TRAY") != "1":
+            auto_default = auto_default or is_autostart_enabled()
+        self.autostart_var = tk.BooleanVar(value=auto_default)
+        ttk.Checkbutton(body, text="开机自启动并最小化到托盘",
+                        variable=self.autostart_var).grid(row=8, column=1, sticky="w", padx=(8, 0))
+        self.api_enabled_var = tk.BooleanVar(value=settings.data.get("api_enabled", True))
+        ttk.Checkbutton(body, text="启用浏览器扩展与本机控制接口 (HTTP)",
+                        variable=self.api_enabled_var).grid(row=9, column=1, sticky="w", padx=(8, 0))
+        ttk.Label(body, text="控制接口端口").grid(row=10, column=0, sticky="w", pady=(4, 0))
+        self.api_port_var = tk.StringVar(value=str(settings.data.get("api_port") or config.API_PORT))
+        ttk.Entry(body, textvariable=self.api_port_var, width=10).grid(
+            row=10, column=1, sticky="w", padx=(8, 0), pady=(4, 0))
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=7, column=0, columnspan=3, sticky="e", pady=(14, 0))
-        ttk.Button(buttons, text="取消", command=self.destroy).pack(side="right")
-        ttk.Button(buttons, text="保存", command=self._on_ok).pack(side="right", padx=(0, 8))
+        buttons.grid(row=11, column=0, columnspan=3, sticky="e", pady=(14, 0))
+        ttk.Button(buttons, text="取消", command=self.destroy, style="Tool.TButton").pack(side="right")
+        ttk.Button(buttons, text="保存", command=self._on_ok, style="Primary.TButton").pack(side="right", padx=(0, 8))
 
         self.bind("<Escape>", lambda _e: self.destroy())
         self.update_idletasks()
@@ -624,6 +748,10 @@ class SettingsDialog(_TkToplevel):
         self.settings.data["proxy"] = self.proxy_var.get().strip()
         self.settings.data["watch_clipboard"] = bool(self.clip_var.get())
         self.settings.data["notify_on_done"] = bool(self.notify_var.get())
+        self.settings.data["close_to_tray"] = bool(self.tray_var.get())
+        self.settings.data["auto_start"] = bool(self.autostart_var.get())
+        self.settings.data["api_enabled"] = bool(self.api_enabled_var.get())
+        self.settings.data["api_port"] = _clamp_int(self.api_port_var.get(), 1024, 65535, config.API_PORT)
         self.settings.save()
         self.saved = True
         self.destroy()
@@ -647,7 +775,8 @@ class DownloadApp(_TkRoot):
     )
 
     def __init__(self, settings: Optional[GuiSettings] = None,
-                 initial_links: Optional[List[str]] = None):
+                 initial_links: Optional[List[str]] = None,
+                 start_hidden: bool = False):
         super().__init__()
         if settings is None:
             settings = GuiSettings().load()
@@ -665,10 +794,38 @@ class DownloadApp(_TkRoot):
         self._queue_job: Optional[str] = None
         self._shutdown_done = threading.Event()
         self._closing = False
+        self._start_hidden = bool(start_hidden)
+        self._api_server: Optional[DownloadHTTPServer] = None
+        self._tray: Optional[WindowsTrayIcon] = None
+        self.theme_name = resolve_theme_name(self.settings.data.get("theme"))
+        self.palette = PALETTES[self.theme_name]
+        self._toolbar: Optional[tk.Frame] = None
+        self._toolbar_divider: Optional[tk.Frame] = None
+        self._statusbar: Optional[tk.Frame] = None
+        self._summary_label: Optional[tk.Label] = None
+        self._status_label: Optional[tk.Label] = None
+        self._detail_info_lbl: Optional[ttk.Label] = None
+        self._theme_btn: Optional[ttk.Button] = None
 
         self.title("%s %s" % (APP_NAME, __version__))
+        try:
+            ico_cands = [
+                os.path.join(getattr(sys, "_MEIPASS", ""), "via54dl", "assets", "via54Download.ico") if getattr(sys, "_MEIPASS", None) else "",
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "via54Download.ico"),
+            ]
+            for _ic in ico_cands:
+                if _ic and os.path.isfile(_ic):
+                    self.iconbitmap(default=_ic)
+                    break
+        except Exception:
+            pass
         self.geometry(self.settings.data.get("window_geometry") or "1180x720")
         self.minsize(900, 520)
+        if self._start_hidden:
+            try:
+                self.withdraw()
+            except tk.TclError:
+                pass
 
         self._setup_fonts()
         self._build_menu()
@@ -677,9 +834,20 @@ class DownloadApp(_TkRoot):
         self._build_body()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
+        self._start_api_server()
+        tray_ok = self._start_tray()
+        if self._start_hidden and not tray_ok:
+            try:
+                self.deiconify()
+            except tk.TclError:
+                pass
+
         self._refresh_job = self.after(REFRESH_MS, self._refresh)
         self._queue_job = self.after(UI_QUEUE_MS, self._drain_ui_queue)
-        self.status_var.set("就绪 · 默认保存到 %s" % shorten(self.settings.download_dir, 60))
+        api_hint = ""
+        if self._api_server is not None:
+            api_hint = " · 扩展接口 :%d" % self._api_server.port
+        self.status_var.set("就绪 · 默认保存到 %s%s" % (shorten(self.settings.download_dir, 50), api_hint))
         if initial_links:
             self.after(200, lambda: self._open_add_dialog(initial_links))
 
@@ -708,21 +876,154 @@ class DownloadApp(_TkRoot):
             pass
 
         style = ttk.Style(self)
-        for theme in ("vista", "winnative", "clam", "default"):
+        for theme in ("clam", "vista", "winnative", "default"):
             if theme in style.theme_names():
                 try:
                     style.theme_use(theme)
                     break
                 except tk.TclError:
                     continue
-        style.configure("Treeview", rowheight=26, font=self.font_normal,
-                        background="white", fieldbackground="white", borderwidth=0)
-        style.configure("Treeview.Heading", font=self.font_bold, background="#eef1f5")
-        style.map("Treeview",
-                  background=[("selected", "#dbeafe")],
-                  foreground=[("selected", "#0f172a")])
-        style.configure("Tool.TButton", padding=(10, 4))
         self.style = style
+        self._apply_theme(self.theme_name)
+
+    def _apply_theme(self, theme_name: str) -> None:
+        """应用 via54Lab OS Light / Dark HIG 调色板到所有 Tk/ttk 控件。"""
+        self.theme_name = "dark" if theme_name == "dark" else "light"
+        self.palette = PALETTES[self.theme_name]
+        p = self.palette
+        try:
+            self.configure(background=p["bg"])
+        except tk.TclError:
+            pass
+
+        style = self.style
+        style.configure(
+            ".",
+            background=p["bg"],
+            foreground=p["text"],
+            troughcolor=p["subtle"],
+            bordercolor=p["border"],
+            focuscolor=p["accent"],
+            selectbackground=p["accent_soft"],
+            selectforeground=p["text"],
+            font=self.font_normal,
+        )
+        style.configure("TFrame", background=p["bg"])
+        style.configure("TLabel", background=p["bg"], foreground=p["text"])
+        style.configure("TLabelframe", background=p["card"], bordercolor=p["border"], relief="solid", borderwidth=1)
+        style.configure("TLabelframe.Label", background=p["bg"], foreground=p["text_secondary"], font=self.font_bold)
+        style.configure("TCheckbutton", background=p["bg"], foreground=p["text"])
+        style.map("TCheckbutton", background=[("active", p["bg"])])
+        style.configure(
+            "TEntry",
+            fieldbackground=p["input_bg"],
+            foreground=p["text"],
+            insertcolor=p["text"],
+            bordercolor=p["border_strong"],
+        )
+        style.configure(
+            "TSpinbox",
+            fieldbackground=p["input_bg"],
+            foreground=p["text"],
+            background=p["subtle"],
+            bordercolor=p["border_strong"],
+            arrowcolor=p["text_secondary"],
+        )
+        style.configure(
+            "TScrollbar",
+            background=p["subtle"],
+            troughcolor=p["bg"],
+            bordercolor=p["border"],
+            arrowcolor=p["text_secondary"],
+        )
+        style.configure(
+            "Treeview",
+            rowheight=28,
+            font=self.font_normal,
+            background=p["card"],
+            fieldbackground=p["card"],
+            foreground=p["text"],
+            bordercolor=p["border"],
+            borderwidth=0,
+        )
+        style.configure(
+            "Treeview.Heading",
+            font=self.font_bold,
+            background=p["subtle"],
+            foreground=p["text_secondary"],
+            bordercolor=p["border"],
+            relief="flat",
+        )
+        style.map("Treeview.Heading", background=[("active", p["border"])])
+        style.map(
+            "Treeview",
+            background=[("selected", p["accent_soft"])],
+            foreground=[("selected", p["text"])],
+        )
+        style.configure(
+            "Horizontal.TProgressbar",
+            troughcolor=p["subtle"],
+            background=p["accent"],
+            bordercolor=p["border"],
+            lightcolor=p["accent"],
+            darkcolor=p["accent"],
+            thickness=8,
+        )
+        style.configure(
+            "Tool.TButton",
+            padding=(10, 5),
+            background=p["subtle"],
+            foreground=p["text"],
+            bordercolor=p["border"],
+            relief="flat",
+        )
+        style.map(
+            "Tool.TButton",
+            background=[("active", p["border"]), ("pressed", p["border_strong"])],
+            foreground=[("disabled", p["text_muted"])],
+        )
+        style.configure(
+            "Primary.TButton",
+            padding=(12, 5),
+            background=p["accent"],
+            foreground="#FFFFFF",
+            bordercolor=p["accent"],
+            relief="flat",
+            font=self.font_bold,
+        )
+        style.map(
+            "Primary.TButton",
+            background=[("active", p["accent_hover"]), ("pressed", p["accent_hover"])],
+            foreground=[("disabled", p["text_muted"])],
+        )
+
+        if self._toolbar is not None:
+            self._toolbar.configure(background=p["card"])
+        if self._toolbar_divider is not None:
+            self._toolbar_divider.configure(background=p["border"])
+        if self._statusbar is not None:
+            self._statusbar.configure(background=p["subtle"])
+        if self._summary_label is not None:
+            self._summary_label.configure(background=p["subtle"], foreground=p["text_secondary"])
+        if self._status_label is not None:
+            self._status_label.configure(background=p["subtle"], foreground=p["text_muted"])
+        if self._detail_info_lbl is not None:
+            self._detail_info_lbl.configure(foreground=p["text_secondary"])
+        if self._theme_btn is not None:
+            self._theme_btn.configure(text="浅色模式" if self.theme_name == "dark" else "深色模式")
+        if hasattr(self, "tree"):
+            for state, color in p["status"].items():
+                try:
+                    self.tree.tag_configure(state, foreground=color)
+                except tk.TclError:
+                    pass
+
+    def toggle_theme(self) -> None:
+        """在 via54Lab OS 浅色 / 深色主题之间切换并持久化。"""
+        next_theme = "light" if self.theme_name == "dark" else "dark"
+        self.settings.data["theme"] = next_theme
+        self.settings.save()
+        self._apply_theme(next_theme)
 
     def _build_menu(self) -> None:
         menubar = tk.Menu(self)
@@ -731,7 +1032,8 @@ class DownloadApp(_TkRoot):
         file_menu.add_command(label="从剪贴板添加", accelerator="Ctrl+V", command=self.add_from_clipboard)
         file_menu.add_separator()
         file_menu.add_command(label="清空已完成任务", command=self.clear_completed)
-        file_menu.add_command(label="退出", command=self._on_close)
+        file_menu.add_command(label="最小化到托盘", command=self._hide_to_tray)
+        file_menu.add_command(label="完全退出", command=self._quit_app)
         menubar.add_cascade(label="文件", menu=file_menu)
 
         task_menu = tk.Menu(menubar, tearoff=False)
@@ -751,6 +1053,7 @@ class DownloadApp(_TkRoot):
 
         tool_menu = tk.Menu(menubar, tearoff=False)
         tool_menu.add_command(label="设置…", command=self.open_settings)
+        tool_menu.add_command(label="切换浅色/深色主题", command=self.toggle_theme)
         tool_menu.add_command(label="打开下载目录", command=self.open_download_dir)
         tool_menu.add_command(label="打开配置目录", command=lambda: _open_path(config_dir()))
         menubar.add_cascade(label="工具", menu=tool_menu)
@@ -768,8 +1071,10 @@ class DownloadApp(_TkRoot):
         self.bind("<Delete>", lambda _e: self.remove_selected())
 
     def _build_toolbar(self) -> None:
-        bar = tk.Frame(self, background="#ffffff", height=48)
+        p = self.palette
+        bar = tk.Frame(self, background=p["card"], height=48)
         bar.pack(side="top", fill="x")
+        self._toolbar = bar
         self._buttons: Dict[str, ttk.Button] = {}
         specs = (
             ("新建下载", self.new_download),
@@ -783,24 +1088,32 @@ class DownloadApp(_TkRoot):
             ("清空已完成", self.clear_completed),
         )
         for text, command in specs:
-            button = ttk.Button(bar, text=text, command=command, style="Tool.TButton")
+            btn_style = "Primary.TButton" if text == "新建下载" else "Tool.TButton"
+            button = ttk.Button(bar, text=text, command=command, style=btn_style)
             button.pack(side="left", padx=(8, 0), pady=9)
             self._buttons[text] = button
         ttk.Button(bar, text="设置", command=self.open_settings,
-                   style="Tool.TButton").pack(side="right", padx=8, pady=9)
-        tk.Frame(self, background="#e4e7ec", height=1).pack(side="top", fill="x")
+                   style="Tool.TButton").pack(side="right", padx=(6, 8), pady=9)
+        theme_label = "浅色模式" if self.theme_name == "dark" else "深色模式"
+        self._theme_btn = ttk.Button(bar, text=theme_label, command=self.toggle_theme,
+                                     style="Tool.TButton")
+        self._theme_btn.pack(side="right", padx=(8, 0), pady=9)
+        self._toolbar_divider = tk.Frame(self, background=p["border"], height=1)
+        self._toolbar_divider.pack(side="top", fill="x")
 
     def _build_statusbar(self) -> None:
-        bar = tk.Frame(self, background="#eef1f5")
+        p = self.palette
+        bar = tk.Frame(self, background=p["subtle"])
         bar.pack(side="bottom", fill="x")
+        self._statusbar = bar
         self.summary_var = tk.StringVar(value="")
-        tk.Label(bar, textvariable=self.summary_var, background="#eef1f5",
-                 anchor="w", font=self.font_small, fg="#374151").pack(
-            side="left", padx=10, pady=4)
+        self._summary_label = tk.Label(bar, textvariable=self.summary_var, background=p["subtle"],
+                                       anchor="w", font=self.font_small, fg=p["text_secondary"])
+        self._summary_label.pack(side="left", padx=10, pady=4)
         self.status_var = tk.StringVar(value="")
-        tk.Label(bar, textvariable=self.status_var, background="#eef1f5",
-                 anchor="e", font=self.font_small, fg="#4b5563").pack(
-            side="right", padx=10, pady=4)
+        self._status_label = tk.Label(bar, textvariable=self.status_var, background=p["subtle"],
+                                      anchor="e", font=self.font_small, fg=p["text_muted"])
+        self._status_label.pack(side="right", padx=10, pady=4)
 
     def _build_body(self) -> None:
         body = ttk.Frame(self, padding=(10, 8, 10, 6))
@@ -819,7 +1132,7 @@ class DownloadApp(_TkRoot):
         self.tree.configure(yscrollcommand=yscroll.set)
         self.tree.pack(side="left", fill="both", expand=True)
         yscroll.pack(side="right", fill="y")
-        for state, color in STATUS_STYLE.items():
+        for state, color in self.palette["status"].items():
             self.tree.tag_configure(state, foreground=color)
         self.tree.bind("<Double-1>", self._on_double_click)
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._on_select())
@@ -834,8 +1147,9 @@ class DownloadApp(_TkRoot):
                                                mode="determinate", maximum=1000)
         self.detail_progress.pack(fill="x", pady=(6, 6))
         self.detail_info = tk.StringVar(value="选择一行查看保存路径、链接与校验信息。")
-        ttk.Label(detail, textvariable=self.detail_info, font=self.font_small,
-                  foreground="#4b5563", anchor="w", justify="left").pack(fill="x")
+        self._detail_info_lbl = ttk.Label(detail, textvariable=self.detail_info, font=self.font_small,
+                                          foreground=self.palette["text_secondary"], anchor="w", justify="left")
+        self._detail_info_lbl.pack(fill="x")
 
     # ---------------- 数据收集 ----------------
     def _target_for(self, url: str, directory: str, filename: Optional[str]) -> str:
@@ -1097,7 +1411,9 @@ class DownloadApp(_TkRoot):
         if not self.settings.data.get("notify_on_done", True):
             return
         try:
-            if sys.platform.startswith("win"):
+            if self._tray is not None and self.settings.data.get("notify_on_done", True):
+                self._tray.notify("下载完成", name)
+            elif sys.platform.startswith("win"):
                 import winsound
                 winsound.MessageBeep()
             else:
@@ -1128,6 +1444,16 @@ class DownloadApp(_TkRoot):
                     self.status_var.set(str(payload))
                 elif kind == "submitted":
                     self.status_var.set("已加入下载队列：%s" % shorten(str(payload), 70))
+                elif kind == "handoff":
+                    name = (payload or {}).get("filename") or (payload or {}).get("out_path") or ""
+                    self.status_var.set("已接管浏览器下载：%s" % shorten(os.path.basename(str(name)), 60))
+                    self._refresh_now()
+                elif kind == "show_ui":
+                    self._restore_from_tray()
+                    if payload == "new":
+                        self.after(50, self.new_download)
+                elif kind == "quit_app":
+                    self._quit_app()
         except queue.Empty:
             pass
         except Exception:
@@ -1389,13 +1715,110 @@ class DownloadApp(_TkRoot):
         self.settings.save()
         try:
             self.manager.default_dir = self.settings.download_dir
+            self.manager.default_connections = self.settings.connections
             setter = getattr(self.manager, "set_max_concurrent", None)
             if callable(setter):
                 setter(self.settings.max_concurrent)
         except Exception:
             pass
+        if os.name == "nt" and os.environ.get("VIA54_DISABLE_TRAY") != "1":
+            try:
+                set_autostart(bool(self.settings.data.get("auto_start", False)))
+            except Exception:
+                pass
+        self._stop_api_server()
+        self._start_api_server()
         self.status_var.set("设置已保存 · 默认保存到 %s" % shorten(self.settings.download_dir, 60))
         self._refresh_now()
+
+    def _api_settings(self) -> Dict[str, Any]:
+        return dict(self.settings.data)
+
+    def _start_api_server(self) -> None:
+        if not self.settings.data.get("api_enabled", True):
+            return
+        if self._api_server is not None:
+            return
+        host = str(self.settings.data.get("api_host") or config.API_HOST)
+        port = int(self.settings.data.get("api_port") or config.API_PORT)
+        token = str(self.settings.data.get("api_token") or "").strip() or None
+        srv = DownloadHTTPServer(
+            self.manager,
+            host=host,
+            port=port,
+            token=token,
+            settings_provider=self._api_settings,
+            on_handoff=lambda data: self._ui_queue.put(("handoff", data)),
+            on_show_ui=lambda action: self._ui_queue.put(("show_ui", action)),
+        )
+        try:
+            srv.start(background=True)
+            self._api_server = srv
+        except OSError as exc:
+            self._api_server = None
+            try:
+                self.status_var.set("HTTP 接口启动失败(:%d)：%s" % (port, exc))
+            except Exception:
+                pass
+
+    def _stop_api_server(self) -> None:
+        srv = self._api_server
+        self._api_server = None
+        if srv is not None:
+            try:
+                srv.stop()
+            except Exception:
+                pass
+
+    def _start_tray(self) -> bool:
+        if self._tray is not None:
+            return True
+        if os.name != "nt" or os.environ.get("VIA54_DISABLE_TRAY") == "1":
+            return False
+        tray = WindowsTrayIcon(
+            tooltip=f"{APP_NAME} {__version__}",
+            on_show=lambda: self._ui_queue.put(("show_ui", "show")),
+            on_new=lambda: self._ui_queue.put(("show_ui", "new")),
+            on_quit=lambda: self._ui_queue.put(("quit_app", None)),
+        )
+        if tray.start():
+            self._tray = tray
+            return True
+        return False
+
+    def _tray_active(self) -> bool:
+        return self._tray is not None
+
+    def _hide_to_tray(self) -> None:
+        if not self._tray_active() and not self._start_tray():
+            try:
+                self.iconify()
+            except tk.TclError:
+                pass
+            return
+        try:
+            self.settings.data["window_geometry"] = self.geometry()
+            self.settings.save()
+        except Exception:
+            pass
+        try:
+            self.withdraw()
+        except tk.TclError:
+            pass
+
+    def _restore_from_tray(self) -> None:
+        try:
+            self.deiconify()
+            self.state("normal")
+            self.lift()
+            self.focus_force()
+            self.attributes("-topmost", True)
+            self.after(120, lambda: self.attributes("-topmost", False))
+        except tk.TclError:
+            pass
+
+    def _quit_app(self) -> None:
+        self._on_close(force=True)
 
     def _on_select(self) -> None:
         self._update_detail()
@@ -1463,13 +1886,23 @@ class DownloadApp(_TkRoot):
             self.settings.save()
         except Exception:
             pass
+        if self._tray is not None:
+            try:
+                self._tray.stop()
+            except Exception:
+                pass
+            self._tray = None
+        self._stop_api_server()
         try:
             super().destroy()
         except Exception:
             pass
 
-    def _on_close(self) -> None:
+    def _on_close(self, force: bool = False) -> None:
         if self._closing:
+            return
+        if not force and self.settings.data.get("close_to_tray", True) and self._tray_active():
+            self._hide_to_tray()
             return
         active = [t for t in self.manager.list_dicts()
                   if t.get("status") in (PENDING, DOWNLOADING)]
@@ -1542,6 +1975,50 @@ def _enable_dpi_awareness(root: Optional[tk.Tk] = None) -> None:
         pass
 
 
+def _notify_running_instance(host: str, port: int, token: str,
+                             links: List[str], show_ui: bool) -> bool:
+    """检查已有实例的 HTTP 控制面；若存活则转交任务并按需唤起窗口。"""
+    import urllib.request
+    base = f"http://{host}:{port}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    headers: Dict[str, str] = {}
+    if token:
+        headers["X-API-Token"] = token
+    try:
+        req = urllib.request.Request(base + "/health", headers=headers, method="GET")
+        with opener.open(req, timeout=0.6) as resp:
+            info = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if not isinstance(info, dict) or info.get("engine") != "via54dl":
+            return False
+    except Exception:
+        return False
+
+    for link in links:
+        try:
+            body = json.dumps({"url": link}).encode("utf-8")
+            post_headers = dict(headers)
+            post_headers["Content-Type"] = "application/json"
+            req = urllib.request.Request(base + "/v1/downloads", data=body,
+                                         headers=post_headers, method="POST")
+            with opener.open(req, timeout=1.5):
+                pass
+        except Exception:
+            pass
+
+    if show_ui:
+        try:
+            body = json.dumps({"action": "show"}).encode("utf-8")
+            post_headers = dict(headers)
+            post_headers["Content-Type"] = "application/json"
+            req = urllib.request.Request(base + "/v1/ui/show", data=body,
+                                         headers=post_headers, method="POST")
+            with opener.open(req, timeout=1.5):
+                pass
+        except Exception:
+            pass
+    return True
+
+
 def main(argv: Optional[List[str]] = None, default_dir: Optional[str] = None) -> int:
     """启动桌面窗口；``argv`` 中的链接会预填到新建下载对话框。"""
     if tk is None:
@@ -1551,9 +2028,11 @@ def main(argv: Optional[List[str]] = None, default_dir: Optional[str] = None) ->
               file=sys.stderr)
         return 2
     argv = list(argv or [])
+    flags: Set[str] = set()
     links: List[str] = []
     for item in argv:
         if item.startswith("-"):
+            flags.add(item.lower())
             continue
         if os.path.isfile(item):
             links.append(os.path.abspath(item))
@@ -1568,7 +2047,22 @@ def main(argv: Optional[List[str]] = None, default_dir: Optional[str] = None) ->
             settings.save()
         except OSError:
             pass
-    app = DownloadApp(settings, initial_links=links or None)
+    start_hidden = (
+        "--background" in flags
+        or "--minimized" in flags
+        or (bool(settings.data.get("start_minimized", False)) and not links and "--show" not in flags)
+    )
+    if settings.data.get("api_enabled", True) and os.environ.get("VIA54_DISABLE_TRAY") != "1":
+        already = _notify_running_instance(
+            str(settings.data.get("api_host") or config.API_HOST),
+            int(settings.data.get("api_port") or config.API_PORT),
+            str(settings.data.get("api_token") or ""),
+            links,
+            show_ui=not start_hidden,
+        )
+        if already:
+            return 0
+    app = DownloadApp(settings, initial_links=links or None, start_hidden=start_hidden)
     _enable_dpi_awareness(app)
     try:
         app.mainloop()

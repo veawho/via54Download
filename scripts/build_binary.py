@@ -64,6 +64,9 @@ def build(dist_dir: Path | None = None, onefile: bool = True, gui: bool = False)
     exe_suffix = ".exe" if platform_name == "windows" else ""
     entry = GUI_ENTRY if gui else ENTRY
     name = "via54dl-gui" if gui else "via54dl"
+    ico_path = ROOT / "via54dl" / "assets" / "via54Download.ico"
+    assets_dir = ROOT / "via54dl" / "assets"
+    sep = ";" if platform_name == "windows" else ":"
     work = Path(tempfile.mkdtemp(prefix="via54dl-pyinstaller-"))
     try:
         args = [
@@ -79,6 +82,10 @@ def build(dist_dir: Path | None = None, onefile: bool = True, gui: bool = False)
             "--clean",
             "--onefile" if onefile else "--onedir",
         ]
+        if ico_path.exists():
+            args += ["--icon", str(ico_path)]
+        if assets_dir.exists():
+            args += ["--add-data", f"{assets_dir}{sep}via54dl/assets"]
         pyinstaller_main.run(args)
         produced = work / "dist" / f"{name}{exe_suffix}"
         if not produced.exists():

@@ -14,6 +14,7 @@ from . import config
 from .btengine import BittorrentTask, is_torrent_source
 from .ed2kengine import Ed2kTask
 from .ed2klink import is_ed2k_source
+from .hlsengine import HlsTask, is_hls_source, normalize_hls_filename
 from .metalink import MetalinkError, is_metalink_source, parse_metalink
 from .engine import (CANCELED, COMPLETED, ERROR, PAUSED, PENDING, DownloadTask,
                      TaskSnapshot, human_size, human_speed, suggest_filename)
@@ -146,7 +147,8 @@ class TaskManager:
                use_dht: Optional[bool] = None,
                upload_rate: Optional[float] = None,
                upload_enabled: Optional[bool] = None,
-               ed2k_servers: Optional[List[str]] = None) -> TaskSnapshot:
+               ed2k_servers: Optional[List[str]] = None,
+               mime: str = "") -> TaskSnapshot:
         extra_sources: Optional[List[str]] = None
         verify_sha256: Optional[str] = None
         # Metalink：解析镜像清单，交给 HTTP 多连接引擎做多源聚合
@@ -206,10 +208,37 @@ class TaskManager:
                                 else bool(upload_enabled)),
                 on_progress=self._on_task_progress,
             )
+        elif is_hls_source(url, mime):
+            if not out_path:
+                base_name = normalize_hls_filename(suggest_filename(url))
+                out_path = os.path.join(self.default_dir, base_name)
+            elif os.path.isdir(out_path) or str(out_path).endswith(("/", "\\")):
+                base_name = normalize_hls_filename(suggest_filename(url))
+                out_path = os.path.join(out_path, base_name)
+            elif os.path.splitext(out_path)[1].lower() in (".m3u8", ".m3u"):
+                out_path = os.path.join(
+                    os.path.dirname(os.path.abspath(out_path)),
+                    normalize_hls_filename(os.path.basename(out_path)),
+                )
+            try:
+                os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+            except OSError:
+                pass
+            task = HlsTask(
+                url=url,
+                out_path=out_path,
+                connections=connections or self.default_connections,
+                headers=headers,
+                proxy=proxy,
+                use_system_proxy=use_system_proxy,
+                rate_limit=rate_limit,
+                verify_existing=verify_existing,
+                on_progress=self._on_task_progress,
+            )
         else:
             if not out_path:
                 out_path = os.path.join(self.default_dir, suggest_filename(url))
-            if not os.path.splitext(os.path.abspath(out_path))[1] and not os.path.isdir(out_path):
+            if os.path.isdir(out_path) or str(out_path).endswith(("/", "\\")):
                 # 传目录时按 URL 推断文件名
                 out_path = os.path.join(out_path, suggest_filename(url))
             try:

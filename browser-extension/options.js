@@ -6,6 +6,10 @@ const DEFAULTS = {
   skipExtensions: ["torrent"],
   autoErase: true,
   notify: true,
+  sniffMedia: true,
+  floatingButton: true,
+  sniffImages: true,
+  minImageKB: 25,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -25,6 +29,10 @@ async function load() {
   $("skipExtensions").value = (cfg.skipExtensions || []).join(", ");
   $("autoErase").checked = !!cfg.autoErase;
   $("notify").checked = !!cfg.notify;
+  $("sniffMedia").checked = cfg.sniffMedia !== false;
+  $("floatingButton").checked = cfg.floatingButton !== false;
+  $("sniffImages").checked = cfg.sniffImages !== false;
+  $("minImageKB").value = cfg.minImageKB ?? 25;
 }
 
 $("save").addEventListener("click", async () => {
@@ -39,6 +47,10 @@ $("save").addEventListener("click", async () => {
       .filter(Boolean),
     autoErase: $("autoErase").checked,
     notify: $("notify").checked,
+    sniffMedia: $("sniffMedia").checked,
+    floatingButton: $("floatingButton").checked,
+    sniffImages: $("sniffImages").checked,
+    minImageKB: Math.max(1, Number($("minImageKB").value) || 25),
   };
   await chrome.storage.sync.set(cfg);
   setMsg("已保存");
@@ -59,4 +71,42 @@ $("test").addEventListener("click", async () => {
   }
 });
 
+const THEME_KEY = "via54_theme";
+
+function resolveTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+  } catch (e) {
+    /* 忽略 */
+  }
+  return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
+}
+
+function applyTheme(theme) {
+  const next = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", next);
+  document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
+    const active = btn.getAttribute("data-theme-choice") === next;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+}
+
+function initTheme() {
+  applyTheme(resolveTheme());
+  document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const choice = btn.getAttribute("data-theme-choice") || "light";
+      applyTheme(choice);
+      try {
+        localStorage.setItem(THEME_KEY, choice);
+      } catch (e) {
+        /* 忽略 */
+      }
+    });
+  });
+}
+
+initTheme();
 load();

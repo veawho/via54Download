@@ -1,0 +1,504 @@
+/* ============================================================================
+ * via54Lab OS — Extension UI Design Tokens & Liquid Glass HIG Components
+ * Reference: Tencent Marvis × macOS Sequoia × iOS 18 Liquid Glass HIG (v6.0)
+ * ============================================================================ */
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Surfaces & Canvas */
+  --v54-bg: #F5F6F8;
+  --v54-bg-ambient: radial-gradient(120% 80% at 50% -10%, rgba(8, 102, 255, 0.09) 0%, rgba(14, 165, 233, 0.04) 42%, transparent 72%);
+  --v54-card: #FFFFFF;
+  --v54-card-translucent: rgba(255, 255, 255, 0.86);
+  --v54-subtle: #EEF0F4;
+  --v54-subtle-alpha: rgba(15, 15, 15, 0.04);
+  --v54-subtle-hover: rgba(15, 15, 15, 0.07);
+
+  /* Liquid Glass Materials */
+  --v54-glass: rgba(255, 255, 255, 0.78);
+  --v54-glass-elevated: rgba(255, 255, 255, 0.88);
+  --v54-glass-blur: blur(24px) saturate(180%);
+  --v54-glass-border: rgba(0, 0, 0, 0.075);
+  --v54-specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+
+  /* Hairline Borders */
+  --v54-border: rgba(0, 0, 0, 0.075);
+  --v54-border-strong: rgba(0, 0, 0, 0.13);
+
+  /* Typography Ink */
+  --v54-text: #111318;
+  --v54-text-secondary: #4B5565;
+  --v54-text-muted: #7A8496;
+
+  /* Brand & Apple HIG Accents */
+  --v54-accent: #0866FF;
+  --v54-accent-hover: #0052D9;
+  --v54-accent-secondary: #0EA5E9;
+  --v54-accent-soft: rgba(8, 102, 255, 0.10);
+  --v54-accent-border: rgba(8, 102, 255, 0.24);
+
+  /* Marvis Primary Pill Ink */
+  --v54-pill-ink: #111318;
+  --v54-pill-ink-hover: #262A34;
+  --v54-pill-ink-text: #FFFFFF;
+
+  /* Apple HIG Semantics */
+  --v54-green: #34C759;
+  --v54-green-soft: rgba(52, 199, 89, 0.14);
+  --v54-green-ink: #167934;
+  --v54-amber: #FF9500;
+  --v54-amber-soft: rgba(255, 149, 0, 0.14);
+  --v54-amber-ink: #9A5500;
+  --v54-red: #FF3B30;
+  --v54-red-soft: rgba(255, 59, 48, 0.12);
+  --v54-red-ink: #B42318;
+  --v54-purple: #AF52DE;
+  --v54-purple-soft: rgba(175, 82, 222, 0.13);
+  --v54-purple-ink: #7D2BA8;
+
+  /* Soft Diffused Elevation */
+  --v54-shadow-xs: 0 1px 3px rgba(0, 0, 0, 0.035);
+  --v54-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.045);
+  --v54-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.07);
+  --v54-shadow-glass: 0 8px 26px rgba(0, 0, 0, 0.06), 0 2px 6px rgba(0, 0, 0, 0.03);
+
+  /* Segmented Control & Switch */
+  --v54-seg-bg: rgba(15, 15, 15, 0.055);
+  --v54-seg-thumb: #FFFFFF;
+  --v54-seg-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 1px 1px rgba(0, 0, 0, 0.04);
+  --v54-switch-off: rgba(120, 120, 128, 0.24);
+  --v54-switch-knob: #FFFFFF;
+
+  /* Inputs */
+  --v54-input-bg: #FFFFFF;
+  --v54-input-bg-subtle: rgba(15, 15, 15, 0.035);
+
+  /* Typography Stacks */
+  --v54-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --v54-font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, Consolas, monospace;
+
+  /* Radii & Motion */
+  --v54-radius-shell: 20px;
+  --v54-radius-card: 16px;
+  --v54-radius-control: 11px;
+  --v54-radius-input: 9px;
+  --v54-radius-sm: 8px;
+  --v54-radius-pill: 9999px;
+
+  --v54-ease-apple: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --v54-ease-spring: cubic-bezier(0.22, 1.18, 0.36, 1);
+  --v54-dur-fast: 150ms;
+  --v54-dur-std: 240ms;
+  --v54-focus-ring: 0 0 0 3px rgba(8, 102, 255, 0.26);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --v54-bg: #111215;
+  --v54-bg-ambient: radial-gradient(120% 80% at 50% -10%, rgba(10, 132, 255, 0.16) 0%, rgba(56, 189, 248, 0.06) 44%, transparent 74%);
+  --v54-card: #1D1E22;
+  --v54-card-translucent: rgba(36, 37, 43, 0.84);
+  --v54-subtle: #25272D;
+  --v54-subtle-alpha: rgba(255, 255, 255, 0.055);
+  --v54-subtle-hover: rgba(255, 255, 255, 0.095);
+
+  --v54-glass: rgba(28, 29, 34, 0.78);
+  --v54-glass-elevated: rgba(36, 37, 43, 0.88);
+  --v54-glass-border: rgba(255, 255, 255, 0.09);
+  --v54-specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+  --v54-border: rgba(255, 255, 255, 0.085);
+  --v54-border-strong: rgba(255, 255, 255, 0.15);
+
+  --v54-text: #F5F7FA;
+  --v54-text-secondary: #A8B0BE;
+  --v54-text-muted: #768092;
+
+  --v54-accent: #0A84FF;
+  --v54-accent-hover: #409CFF;
+  --v54-accent-secondary: #38BDF8;
+  --v54-accent-soft: rgba(10, 132, 255, 0.18);
+  --v54-accent-border: rgba(10, 132, 255, 0.36);
+
+  --v54-pill-ink: #F5F7FA;
+  --v54-pill-ink-hover: #FFFFFF;
+  --v54-pill-ink-text: #111215;
+
+  --v54-green: #30D158;
+  --v54-green-soft: rgba(48, 209, 88, 0.18);
+  --v54-green-ink: #6CE48A;
+  --v54-amber: #FF9F0A;
+  --v54-amber-soft: rgba(255, 159, 10, 0.18);
+  --v54-amber-ink: #FFC057;
+  --v54-red: #FF453A;
+  --v54-red-soft: rgba(255, 69, 58, 0.18);
+  --v54-red-ink: #FF827A;
+  --v54-purple: #BF5AF2;
+  --v54-purple-soft: rgba(191, 90, 242, 0.18);
+  --v54-purple-ink: #DA98FB;
+
+  --v54-shadow-xs: 0 1px 4px rgba(0, 0, 0, 0.24);
+  --v54-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.32);
+  --v54-shadow-md: 0 12px 34px rgba(0, 0, 0, 0.45);
+  --v54-shadow-glass: 0 10px 30px rgba(0, 0, 0, 0.46), 0 0 0 1px rgba(255, 255, 255, 0.05);
+
+  --v54-seg-bg: rgba(255, 255, 255, 0.075);
+  --v54-seg-thumb: #2E3038;
+  --v54-seg-shadow: 0 2px 6px rgba(0, 0, 0, 0.38);
+  --v54-switch-off: rgba(120, 120, 128, 0.38);
+  --v54-switch-knob: #F5F7FA;
+
+  --v54-input-bg: #15161A;
+  --v54-input-bg-subtle: rgba(255, 255, 255, 0.05);
+
+  --v54-focus-ring: 0 0 0 3px rgba(10, 132, 255, 0.36);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --v54-bg: #111215;
+    --v54-bg-ambient: radial-gradient(120% 80% at 50% -10%, rgba(10, 132, 255, 0.16) 0%, rgba(56, 189, 248, 0.06) 44%, transparent 74%);
+    --v54-card: #1D1E22;
+    --v54-card-translucent: rgba(36, 37, 43, 0.84);
+    --v54-subtle: #25272D;
+    --v54-subtle-alpha: rgba(255, 255, 255, 0.055);
+    --v54-subtle-hover: rgba(255, 255, 255, 0.095);
+
+    --v54-glass: rgba(28, 29, 34, 0.78);
+    --v54-glass-elevated: rgba(36, 37, 43, 0.88);
+    --v54-glass-border: rgba(255, 255, 255, 0.09);
+    --v54-specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+    --v54-border: rgba(255, 255, 255, 0.085);
+    --v54-border-strong: rgba(255, 255, 255, 0.15);
+
+    --v54-text: #F5F7FA;
+    --v54-text-secondary: #A8B0BE;
+    --v54-text-muted: #768092;
+
+    --v54-accent: #0A84FF;
+    --v54-accent-hover: #409CFF;
+    --v54-accent-secondary: #38BDF8;
+    --v54-accent-soft: rgba(10, 132, 255, 0.18);
+    --v54-accent-border: rgba(10, 132, 255, 0.36);
+
+    --v54-pill-ink: #F5F7FA;
+    --v54-pill-ink-hover: #FFFFFF;
+    --v54-pill-ink-text: #111215;
+
+    --v54-green: #30D158;
+    --v54-green-soft: rgba(48, 209, 88, 0.18);
+    --v54-green-ink: #6CE48A;
+    --v54-amber: #FF9F0A;
+    --v54-amber-soft: rgba(255, 159, 10, 0.18);
+    --v54-amber-ink: #FFC057;
+    --v54-red: #FF453A;
+    --v54-red-soft: rgba(255, 69, 58, 0.18);
+    --v54-red-ink: #FF827A;
+    --v54-purple: #BF5AF2;
+    --v54-purple-soft: rgba(191, 90, 242, 0.18);
+    --v54-purple-ink: #DA98FB;
+
+    --v54-shadow-xs: 0 1px 4px rgba(0, 0, 0, 0.24);
+    --v54-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.32);
+    --v54-shadow-md: 0 12px 34px rgba(0, 0, 0, 0.45);
+    --v54-shadow-glass: 0 10px 30px rgba(0, 0, 0, 0.46), 0 0 0 1px rgba(255, 255, 255, 0.05);
+
+    --v54-seg-bg: rgba(255, 255, 255, 0.075);
+    --v54-seg-thumb: #2E3038;
+    --v54-seg-shadow: 0 2px 6px rgba(0, 0, 0, 0.38);
+    --v54-switch-off: rgba(120, 120, 128, 0.38);
+    --v54-switch-knob: #F5F7FA;
+
+    --v54-input-bg: #15161A;
+    --v54-input-bg-subtle: rgba(255, 255, 255, 0.05);
+
+    --v54-focus-ring: 0 0 0 3px rgba(10, 132, 255, 0.36);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  margin: 0;
+  font-family: var(--v54-font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--v54-text);
+  background-color: var(--v54-bg);
+  background-image: var(--v54-bg-ambient);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color var(--v54-dur-std) var(--v54-ease-apple),
+              color var(--v54-dur-std) var(--v54-ease-apple);
+}
+
+code,
+pre,
+kbd,
+.v54-mono {
+  font-family: var(--v54-font-mono);
+}
+
+.v54-tabular {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: none;
+  box-shadow: var(--v54-focus-ring);
+}
+
+/* Reduced Transparency & Motion Fallbacks */
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  [data-theme="light"] {
+    --v54-glass: #FFFFFF;
+    --v54-glass-elevated: #FFFFFF;
+    --v54-card-translucent: #FFFFFF;
+    --v54-glass-blur: none;
+  }
+
+  [data-theme="dark"] {
+    --v54-glass: #1D1E22;
+    --v54-glass-elevated: #25272D;
+    --v54-card-translucent: #1D1E22;
+    --v54-glass-blur: none;
+  }
+
+  .v54-glass-bar,
+  .v54-card-glass {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Shared Apple Segmented Control */
+.v54-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  gap: 2px;
+  border-radius: var(--v54-radius-pill);
+  background: var(--v54-seg-bg);
+  border: 1px solid var(--v54-border);
+}
+
+.v54-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: var(--v54-radius-pill);
+  background: transparent;
+  color: var(--v54-text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--v54-dur-fast) var(--v54-ease-apple),
+              color var(--v54-dur-fast) var(--v54-ease-apple),
+              box-shadow var(--v54-dur-fast) var(--v54-ease-apple);
+}
+
+.v54-seg-btn:hover {
+  color: var(--v54-text);
+}
+
+.v54-seg-btn.is-active,
+.v54-seg-btn[aria-selected="true"],
+.v54-seg-btn[aria-pressed="true"] {
+  background: var(--v54-seg-thumb);
+  color: var(--v54-text);
+  box-shadow: var(--v54-seg-shadow);
+}
+
+/* Shared Apple HIG Buttons */
+.btn,
+.v54-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 6px 12px;
+  border-radius: var(--v54-radius-control);
+  border: 1px solid var(--v54-border);
+  background: var(--v54-card);
+  color: var(--v54-text);
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+  box-shadow: var(--v54-shadow-xs);
+  transition: transform var(--v54-dur-fast) var(--v54-ease-spring),
+              background-color var(--v54-dur-fast) var(--v54-ease-apple),
+              border-color var(--v54-dur-fast) var(--v54-ease-apple),
+              box-shadow var(--v54-dur-fast) var(--v54-ease-apple);
+}
+
+.btn:hover:not(:disabled),
+.v54-btn:hover:not(:disabled) {
+  background: var(--v54-subtle);
+  border-color: var(--v54-border-strong);
+}
+
+.btn:active:not(:disabled),
+.v54-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn.primary,
+.v54-btn-primary {
+  background: var(--v54-accent);
+  border-color: transparent;
+  color: #FFFFFF;
+  box-shadow: 0 3px 10px rgba(8, 102, 255, 0.24);
+}
+
+.btn.primary:hover:not(:disabled),
+.v54-btn-primary:hover:not(:disabled) {
+  background: var(--v54-accent-hover);
+  border-color: transparent;
+  color: #FFFFFF;
+}
+
+.btn:disabled,
+.v54-btn:disabled {
+  opacity: 0.48;
+  cursor: default;
+  box-shadow: none;
+}
+
+.btn.mini {
+  font-size: 11px;
+  padding: 4px 9px;
+  border-radius: var(--v54-radius-pill);
+}
+
+/* Apple HIG Status Pill */
+.pill,
+.v54-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: var(--v54-radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  background: var(--v54-subtle);
+  color: var(--v54-text-secondary);
+  border: 1px solid var(--v54-border);
+}
+
+.pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.85;
+}
+
+.pill.ok {
+  background: var(--v54-green-soft);
+  color: var(--v54-green-ink);
+  border-color: transparent;
+}
+
+.pill.err {
+  background: var(--v54-red-soft);
+  color: var(--v54-red-ink);
+  border-color: transparent;
+}
+
+/* Apple iOS Switch (native checkbox appearance) */
+input[type="checkbox"].v54-switch {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  margin: 0;
+  flex-shrink: 0;
+  border-radius: var(--v54-radius-pill);
+  background: var(--v54-switch-off);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color var(--v54-dur-fast) var(--v54-ease-apple);
+}
+
+input[type="checkbox"].v54-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--v54-switch-knob);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  transition: transform var(--v54-dur-fast) var(--v54-ease-spring);
+}
+
+input[type="checkbox"].v54-switch:checked {
+  background: var(--v54-green);
+}
+
+input[type="checkbox"].v54-switch:checked::after {
+  transform: translateX(16px);
+}
+
+/* Subtle Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--v54-border-strong);
+  border-radius: var(--v54-radius-pill);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--v54-text-muted);
+}

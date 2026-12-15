@@ -2,70 +2,435 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>via54dl 接管设置</title>
+  <link rel="stylesheet" href="via54-theme.css" />
   <style>
-    body { font: 13px/1.6 "Inter", "Segoe UI", "Microsoft YaHei UI", sans-serif; margin: 20px; width: 440px; color: #071842; background: #f2f6fd; }
-    button { background: #0866ff; color: #fff; border: none; border-radius: 8px; font-weight: 600; }
-    h1 { font-size: 15px; margin: 0 0 4px; }
-    p.hint { color: #666; margin: 0 0 16px; }
-    label { display: block; margin: 10px 0 4px; font-weight: 600; }
-    input[type="text"], input[type="password"], input[type="number"] { width: 100%; padding: 6px; box-sizing: border-box; }
-    .row { display: flex; gap: 8px; align-items: center; }
-    .row input[type="checkbox"] { width: auto; }
-    button { margin-top: 14px; padding: 7px 14px; cursor: pointer; }
-    #msg { margin-top: 10px; color: #2d7f37; }
-    #msg.err { color: #c0392b; }
-    code { background: #f3f3f3; padding: 1px 4px; }
+    body {
+      min-height: 100vh;
+      padding: 0;
+    }
+
+    /* Sticky Frosted Liquid Glass Header */
+    .settings-nav {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      padding: 12px 20px;
+      background: var(--v54-glass-elevated);
+      backdrop-filter: var(--v54-glass-blur);
+      -webkit-backdrop-filter: var(--v54-glass-blur);
+      border-bottom: 1px solid var(--v54-glass-border);
+      box-shadow: var(--v54-specular-top), var(--v54-shadow-xs);
+    }
+
+    .settings-nav-inner {
+      max-width: 680px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      object-fit: cover;
+      flex-shrink: 0;
+      box-shadow: 0 3px 8px rgba(8, 102, 255, 0.22);
+    }
+
+    .brand-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--v54-text);
+    }
+
+    .brand-meta {
+      font-size: 11.5px;
+      color: var(--v54-text-muted);
+    }
+
+    /* Centered macOS System Settings Container */
+    .settings-shell {
+      max-width: 680px;
+      min-width: 340px;
+      margin: 0 auto;
+      padding: 20px 20px 44px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    p.hint {
+      margin: 0;
+      padding: 11px 14px;
+      border-radius: 13px;
+      background: var(--v54-accent-soft);
+      border: 1px solid var(--v54-accent-border);
+      color: var(--v54-text-secondary);
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+
+    p.hint code {
+      background: var(--v54-card);
+      color: var(--v54-text);
+      padding: 1px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--v54-border);
+      font-size: 11.5px;
+    }
+
+    /* macOS Grouped Inset Section */
+    .settings-section {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .section-title {
+      margin: 0;
+      padding: 0 14px;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--v54-text-muted);
+    }
+
+    .inset-card {
+      border-radius: var(--v54-radius-card);
+      background: var(--v54-card);
+      border: 1px solid var(--v54-border);
+      box-shadow: var(--v54-shadow-sm);
+      overflow: hidden;
+    }
+
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 48px;
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--v54-border);
+    }
+
+    .setting-row:last-child {
+      border-bottom: none;
+    }
+
+    .setting-row--toggle {
+      cursor: pointer;
+      transition: background-color var(--v54-dur-fast) var(--v54-ease-apple);
+    }
+
+    .setting-row--toggle:hover {
+      background: var(--v54-subtle-alpha);
+    }
+
+    .setting-label {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .setting-label label,
+    .setting-title {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--v54-text);
+      cursor: inherit;
+    }
+
+    .setting-desc {
+      font-size: 11.5px;
+      color: var(--v54-text-muted);
+      line-height: 1.4;
+    }
+
+    .setting-control {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+    }
+
+    .setting-control--wide {
+      width: min(270px, 52%);
+    }
+
+    .setting-control--num {
+      width: 116px;
+    }
+
+    input[type="text"],
+    input[type="password"],
+    input[type="number"] {
+      width: 100%;
+      padding: 7px 10px;
+      box-sizing: border-box;
+      border-radius: var(--v54-radius-input);
+      border: 1px solid var(--v54-border-strong);
+      background: var(--v54-input-bg);
+      color: var(--v54-text);
+      font-family: inherit;
+      font-size: 12.5px;
+      line-height: 1.35;
+      transition: border-color var(--v54-dur-fast) var(--v54-ease-apple),
+                  box-shadow var(--v54-dur-fast) var(--v54-ease-apple);
+    }
+
+    input[type="number"] {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      font-feature-settings: "tnum" 1;
+    }
+
+    input[type="text"]:focus,
+    input[type="password"]:focus,
+    input[type="number"]:focus {
+      outline: none;
+      border-color: var(--v54-accent);
+      box-shadow: var(--v54-focus-ring);
+    }
+
+    input::placeholder {
+      color: var(--v54-text-muted);
+    }
+
+    /* Action Bar */
+    .action-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 13px 16px;
+      border-radius: var(--v54-radius-card);
+      background: var(--v54-glass-elevated);
+      backdrop-filter: var(--v54-glass-blur);
+      -webkit-backdrop-filter: var(--v54-glass-blur);
+      border: 1px solid var(--v54-glass-border);
+      box-shadow: var(--v54-shadow-sm), var(--v54-specular-top);
+    }
+
+    .action-buttons {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    #msg {
+      margin: 0;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--v54-green-ink);
+      min-height: 18px;
+    }
+
+    #msg:empty {
+      display: none;
+    }
+
+    #msg.err {
+      color: var(--v54-red-ink);
+    }
+
+    @media (max-width: 520px) {
+      .setting-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+      }
+
+      .setting-row--toggle {
+        flex-direction: row;
+        align-items: center;
+      }
+
+      .setting-control--wide,
+      .setting-control--num {
+        width: 100%;
+      }
+    }
   </style>
 </head>
 <body>
-  <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><img src="icons/via54lab-navbar.png" alt="via54Lab" style="height:22px;width:auto"/><h1 style="margin:0;color:#0866ff">via54dl 下载接管</h1></div>
-  <p class="hint">直接运行桌面版 <code>via54Download</code>（默认在后台自动开启本机 <code>:8770</code> 接口），或在命令行运行 <code>via54dl serve</code>。</p>
+  <header class="settings-nav v54-glass-bar">
+    <div class="settings-nav-inner">
+      <div class="brand-lockup">
+        <img class="brand-icon" src="icons/icon48.png" alt="via54Download" />
+        <div class="brand-copy">
+          <h1>via54dl 下载接管</h1>
+          <span class="brand-meta">via54Lab OS · 浏览器扩展偏好设置</span>
+        </div>
+      </div>
+      <div class="v54-seg" role="group" aria-label="界面主题">
+        <button type="button" class="v54-seg-btn" data-theme-choice="light">浅色</button>
+        <button type="button" class="v54-seg-btn" data-theme-choice="dark">深色</button>
+      </div>
+    </div>
+  </header>
 
-  <div class="row">
-    <input type="checkbox" id="enabled" />
-    <label for="enabled" style="margin:0">启用接管</label>
-  </div>
+  <main class="settings-shell">
+    <p class="hint">直接运行桌面版 <code>via54Download</code>（默认在后台自动开启本机 <code>:8770</code> 接口），或在命令行运行 <code>via54dl serve</code>。</p>
 
-  <label for="apiBase">控制面地址</label>
-  <input type="text" id="apiBase" placeholder="http://127.0.0.1:8770" />
+    <section class="settings-section" aria-labelledby="sec-conn">
+      <h2 id="sec-conn" class="section-title">连接与控制面</h2>
+      <div class="inset-card">
+        <label class="setting-row setting-row--toggle" for="enabled">
+          <span class="setting-label">
+            <span class="setting-title">启用接管</span>
+            <span class="setting-desc">自动将浏览器大文件与媒体下载转交给 via54dl 多连接引擎</span>
+          </span>
+          <span class="setting-control">
+            <input type="checkbox" id="enabled" class="v54-switch" />
+          </span>
+        </label>
 
-  <label for="token">API Token（未启用鉴权可留空）</label>
-  <input type="password" id="token" placeholder="可选" />
+        <div class="setting-row">
+          <div class="setting-label">
+            <label for="apiBase">控制面地址</label>
+            <span class="setting-desc">本机 HTTP 接口地址，默认 <code>http://127.0.0.1:8770</code></span>
+          </div>
+          <div class="setting-control setting-control--wide">
+            <input type="text" id="apiBase" placeholder="http://127.0.0.1:8770" />
+          </div>
+        </div>
 
-  <label for="minSizeMB">最小接管体积（MB）</label>
-  <input type="number" id="minSizeMB" min="0" step="0.5" />
+        <div class="setting-row">
+          <div class="setting-label">
+            <label for="token">API Token</label>
+            <span class="setting-desc">未启用鉴权可留空</span>
+          </div>
+          <div class="setting-control setting-control--wide">
+            <input type="password" id="token" placeholder="可选" />
+          </div>
+        </div>
+      </div>
+    </section>
 
-  <label for="skipExtensions">不接管的扩展名（逗号分隔）</label>
-  <input type="text" id="skipExtensions" placeholder="torrent, crx" />
+    <section class="settings-section" aria-labelledby="sec-rules">
+      <h2 id="sec-rules" class="section-title">下载拦截规则</h2>
+      <div class="inset-card">
+        <div class="setting-row">
+          <div class="setting-label">
+            <label for="minSizeMB">最小接管体积（MB）</label>
+            <span class="setting-desc">小于该体积的常规下载交由浏览器直接完成</span>
+          </div>
+          <div class="setting-control setting-control--num">
+            <input type="number" id="minSizeMB" min="0" step="0.5" />
+          </div>
+        </div>
 
-  <div class="row" style="margin-top:10px">
-    <input type="checkbox" id="autoErase" />
-    <label for="autoErase" style="margin:0">接管后删除浏览器原下载记录</label>
-  </div>
-  <div class="row">
-    <input type="checkbox" id="notify" />
-    <label for="notify" style="margin:0">接管成功时弹通知</label>
-  </div>
-  <div class="row">
-    <input type="checkbox" id="sniffMedia" />
-    <label for="sniffMedia" style="margin:0">启用网页视频/音频自动探测（支持 HLS/MP4）</label>
-  </div>
-  <div class="row">
-    <input type="checkbox" id="floatingButton" />
-    <label for="floatingButton" style="margin:0">在视频页面显示悬浮下载按钮（类 IDM）</label>
-  </div>
-  <div class="row">
-    <input type="checkbox" id="sniffImages" />
-    <label for="sniffImages" style="margin:0">同时探测网页高清图片与文档/字幕资源</label>
-  </div>
+        <div class="setting-row">
+          <div class="setting-label">
+            <label for="skipExtensions">不接管的扩展名</label>
+            <span class="setting-desc">逗号分隔，命中后不拦截</span>
+          </div>
+          <div class="setting-control setting-control--wide">
+            <input type="text" id="skipExtensions" placeholder="torrent, crx" />
+          </div>
+        </div>
 
-  <label for="minImageKB">图片最小探测体积（KB，过滤小图标）</label>
-  <input type="number" id="minImageKB" min="1" step="5" />
+        <label class="setting-row setting-row--toggle" for="autoErase">
+          <span class="setting-label">
+            <span class="setting-title">接管后删除浏览器原下载记录</span>
+            <span class="setting-desc">保持浏览器内置下载列表整洁</span>
+          </span>
+          <span class="setting-control">
+            <input type="checkbox" id="autoErase" class="v54-switch" />
+          </span>
+        </label>
 
-  <button id="save">保存</button>
-  <button id="test">连接测试</button>
-  <div id="msg"></div>
+        <label class="setting-row setting-row--toggle" for="notify">
+          <span class="setting-label">
+            <span class="setting-title">接管成功时弹通知</span>
+            <span class="setting-desc">投递至桌面引擎时显示系统通知</span>
+          </span>
+          <span class="setting-control">
+            <input type="checkbox" id="notify" class="v54-switch" />
+          </span>
+        </label>
+      </div>
+    </section>
+
+    <section class="settings-section" aria-labelledby="sec-sniffer">
+      <h2 id="sec-sniffer" class="section-title">网页媒体与资源探测</h2>
+      <div class="inset-card">
+        <label class="setting-row setting-row--toggle" for="sniffMedia">
+          <span class="setting-label">
+            <span class="setting-title">启用网页视频/音频自动探测</span>
+            <span class="setting-desc">支持 HLS / MP4 流媒体与音频资源捕获</span>
+          </span>
+          <span class="setting-control">
+            <input type="checkbox" id="sniffMedia" class="v54-switch" />
+          </span>
+        </label>
+
+        <label class="setting-row setting-row--toggle" for="floatingButton">
+          <span class="setting-label">
+            <span class="setting-title">在视频页面显示悬浮下载按钮</span>
+            <span class="setting-desc">提供类 IDM 悬浮入口，一键投递当前资源</span>
+          </span>
+          <span class="setting-control">
+            <input type="checkbox" id="floatingButton" class="v54-switch" />
+          </span>
+        </label>
+
+        <label class="setting-row setting-row--toggle" for="sniffImages">
+          <span class="setting-label">
+            <span class="setting-title">同时探测网页高清图片与文档/字幕资源</span>
+            <span class="setting-desc">支持按尺寸过滤与批量下载</span>
+          </span>
+          <span class="setting-control">
+            <input type="checkbox" id="sniffImages" class="v54-switch" />
+          </span>
+        </label>
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <label for="minImageKB">图片最小探测体积（KB）</label>
+            <span class="setting-desc">过滤小图标与页面装饰元素</span>
+          </div>
+          <div class="setting-control setting-control--num">
+            <input type="number" id="minImageKB" min="1" step="5" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="action-bar">
+      <div class="action-buttons">
+        <button type="button" id="save" class="v54-btn v54-btn-primary">保存</button>
+        <button type="button" id="test" class="v54-btn">连接测试</button>
+      </div>
+      <div id="msg" role="status" aria-live="polite"></div>
+    </div>
+  </main>
 
   <script src="options.js"></script>
 </body>

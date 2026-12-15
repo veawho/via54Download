@@ -29,13 +29,14 @@ import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from . import config
 from .engine import Fetcher, human_size, human_speed
 from .handoff import (HANDOFF_TOKEN_HEADER, HandoffError, HandoffRegistry,
                       extension_manifest_hint, parse_handoff)
+from .hlsengine import is_hls_source, normalize_hls_filename
 from .manager import TaskManager
 from .netutil import resolve_proxy
 
@@ -48,6 +49,8 @@ CAPABILITIES = [
     "browser-handoff", "bt-upload", "bt-seeding", "bt-pex", "bt-dht",
     "bt-sparse-files",
     "ed2k", "edonkey2000", "ed2k-resume", "ed2k-multi-source",
+    "hls", "media-sniff",
+    "ui-control",
 ]
 
 SPEC = {
@@ -76,6 +79,8 @@ SPEC = {
             "cookie": "string?", "userAgent": "string?", "headers": "object?",
             "connections": "int?", "size": "int?"}, "desc": "浏览器下载接管"},
         {"method": "GET", "path": "/v1/handoff", "desc": "扩展接入自检信息"},
+        {"method": "POST", "path": "/v1/ui/show", "body": {"action": "string?"},
+         "desc": "唤起桌面主窗口"},
     ],
 }
 
@@ -149,18 +154,35 @@ class _QuietThreadingHTTPServer(ThreadingHTTPServer):
 
 
 class DownloadHTTPServer:
-    def __init__(self, manager: TaskManager, host: str = config.API_HOST,
-                 port: int = config.API_PORT, token: Optional[str] = None):
+    def __init__(
+        self,
+        manager: TaskManager,
+        host: str = config.API_HOST,
+        port: int = config.API_PORT,
+        token: Optional[str] = None,
+        settings_provider: Optional[Callable[[], Dict[str, Any]]] = None,
+        on_handoff: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_show_ui: Optional[Callable[[str], None]] = None,
+    ):
         self.manager = manager
         self.host = host
         self.port = port
         self.token = token
+        self.settings_provider = settings_provider
+        self.on_handoff = on_handoff
+        self.on_show_ui = on_show_ui
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
     # -------- 生命周期 --------
     def start(self, background: bool = True) -> Tuple[str, int]:
-        handler = _make_handler(self.manager, self.token)
+        handler = _make_handler(
+            self.manager,
+            self.token,
+            settings_provider=self.settings_provider,
+            on_handoff=self.on_handoff,
+            on_show_ui=self.on_show_ui,
+        )
         self._httpd = _QuietThreadingHTTPServer((self.host, self.port), handler)
         self._httpd.daemon_threads = True
         self.port = self._httpd.server_address[1]
@@ -196,7 +218,36 @@ CORS_HEADERS = {
 _HANDOFFS = HandoffRegistry()
 
 
-def _make_handler(manager: TaskManager, token: Optional[str]):
+def _unique_out_path(directory: str, filename: str,
+                     manager: Optional[TaskManager] = None) -> str:
+    """生成不覆盖已有文件或进行中任务的保存路径（同名自动追加 (1), (2)...）。"""
+    safe_name = os.path.basename(filename or "") or "download.bin"
+    active_paths = set()
+    if manager is not None:
+        try:
+            for t in manager.list_dicts():
+                p = t.get("out_path")
+                if p:
+                    active_paths.add(os.path.normcase(os.path.abspath(str(p))))
+        except Exception:
+            pass
+    stem, ext = os.path.splitext(safe_name)
+    for idx in range(0, 10000):
+        name = safe_name if idx == 0 else f"{stem} ({idx}){ext}"
+        cand = os.path.abspath(os.path.join(directory, name))
+        norm = os.path.normcase(cand)
+        if not os.path.exists(cand) and norm not in active_paths:
+            return cand
+    return os.path.abspath(os.path.join(directory, f"{stem} ({int(time.time())}){ext}"))
+
+
+def _make_handler(
+    manager: TaskManager,
+    token: Optional[str],
+    settings_provider: Optional[Callable[[], Dict[str, Any]]] = None,
+    on_handoff: Optional[Callable[[Dict[str, Any]], None]] = None,
+    on_show_ui: Optional[Callable[[str], None]] = None,
+):
     class Handler(BaseHTTPRequestHandler):
         server_version = f"via54dl/{API_VERSION}"
         protocol_version = "HTTP/1.1"
@@ -274,6 +325,7 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
                     "default_connections": manager.default_connections,
                     "max_connections": config.MAX_CONNECTIONS,
                     "max_concurrent_tasks": manager.max_concurrent,
+                    "ui_control": bool(on_show_ui),
                 })
             if path == "/openapi.json":
                 return self._ok(SPEC)
@@ -307,6 +359,8 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
                 return self._handle_create(body)
             if path == "/v1/handoff":
                 return self._handle_handoff(body)
+            if path == "/v1/ui/show":
+                return self._handle_ui_show(body)
             m = re.fullmatch(r"/v1/downloads/([0-9a-zA-Z_-]+)/(pause|resume|cancel)", path)
             if m:
                 tid, action = m.group(1), m.group(2)
@@ -343,11 +397,28 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
             return self._err(404, f"no route: {path}")
 
         # ---- 浏览器接管 ----
+        def _handle_ui_show(self, body=None) -> None:
+            action = str((body or {}).get("action") or "show")
+            if callable(on_show_ui):
+                try:
+                    on_show_ui(action)
+                except Exception as exc:  # noqa: BLE001
+                    return self._err(500, f"{type(exc).__name__}: {exc}")
+            return self._ok({"shown": True, "action": action,
+                             "ui_attached": callable(on_show_ui)})
+
         def _handle_handoff(self, body=None) -> None:
             if body is None:
                 body = self._body() or {}
+            cfg: Dict[str, Any] = {}
+            if callable(settings_provider):
+                try:
+                    cfg = dict(settings_provider() or {})
+                except Exception:
+                    cfg = {}
+            default_conns = int(cfg.get("connections") or manager.default_connections or config.DEFAULT_CONNECTIONS)
             try:
-                req = parse_handoff(body, config.DEFAULT_CONNECTIONS)
+                req = parse_handoff(body, default_conns)
             except HandoffError as exc:
                 return self._err(400, str(exc))
             key = (req.url, req.filename)
@@ -358,15 +429,34 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
                     data = snap.to_dict()
                     data["deduped"] = True
                     return self._ok(data)
-            out_path = os.path.join(manager.default_dir, req.filename)
+            filename = req.filename
+            if is_hls_source(req.url, req.mime):
+                filename = normalize_hls_filename(filename)
+            out_path = _unique_out_path(manager.default_dir, filename, manager)
+            proxy = req.proxy if "proxy" in body else (str(cfg.get("proxy") or "").strip() or None)
+            use_sys = req.use_system_proxy if "use_system_proxy" in body else bool(cfg.get("use_system_proxy", True))
+            rate_limit = body.get("rate_limit")
+            try:
+                rate = float(rate_limit) if rate_limit else None
+            except (TypeError, ValueError):
+                rate = None
+            if rate is None:
+                try:
+                    kb = float(cfg.get("rate_limit_kb") or 0)
+                    if kb > 0:
+                        rate = kb * 1024.0
+                except (TypeError, ValueError):
+                    pass
             try:
                 snap = manager.submit(
                     req.url,
                     out_path=out_path,
                     connections=req.connections,
                     headers=req.headers(),
-                    proxy=req.proxy,
-                    use_system_proxy=req.use_system_proxy,
+                    proxy=proxy,
+                    use_system_proxy=use_sys,
+                    rate_limit=rate,
+                    mime=req.mime,
                 )
             except Exception as exc:  # noqa: BLE001
                 return self._err(500, f"{type(exc).__name__}: {exc}")
@@ -374,6 +464,11 @@ def _make_handler(manager: TaskManager, token: Optional[str]):
             data = snap.to_dict()
             data["deduped"] = False
             data["handoff"] = req.describe()
+            if callable(on_handoff):
+                try:
+                    on_handoff(data)
+                except Exception:
+                    pass
             return self._ok(data)
 
         # ---- SSE 进度流 ----

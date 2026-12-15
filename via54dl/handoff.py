@@ -23,6 +23,43 @@ DEDUPE_TTL = 5.0
 # 浏览器里这些协议不走下载引擎
 SKIP_SCHEMES = ("blob:", "data:", "filesystem:", "chrome:", "edge:", "about:")
 
+MIME_EXT_MAP: Dict[str, str] = {
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/x-matroska": ".mkv",
+    "video/quicktime": ".mov",
+    "video/x-flv": ".flv",
+    "video/x-msvideo": ".avi",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/mp4": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/flac": ".flac",
+    "audio/ogg": ".ogg",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/aac": ".aac",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/avif": ".avif",
+    "image/svg+xml": ".svg",
+    "application/pdf": ".pdf",
+    "application/zip": ".zip",
+    "application/x-rar-compressed": ".rar",
+    "application/x-7z-compressed": ".7z",
+    "application/epub+zip": ".epub",
+    "application/gzip": ".gz",
+    "text/html": ".html",
+    "text/plain": ".txt",
+}
+
+def _ext_for_mime(mime: str) -> str:
+    low = (mime or "").split(";", 1)[0].strip().lower()
+    return MIME_EXT_MAP.get(low, "")
+
 _BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 
 
@@ -125,8 +162,17 @@ def parse_handoff(body: dict, default_connections: Optional[int] = None) -> Hand
     if scheme not in ALLOWED_SCHEMES:
         raise HandoffError(f"不支持的协议：{scheme or '空'}")
 
-    filename = sanitize_filename(str(body.get("filename") or ""),
-                                 filename_from_url(url) or "download.bin")
+    raw_name = str(body.get("filename") or "").strip()
+    url_name = filename_from_url(url)
+    mime = str(body.get("mime") or body.get("contentType") or "")[:256]
+    mime_ext = _ext_for_mime(mime)
+    fallback_name = url_name or ("download" + mime_ext if mime_ext else "download.bin")
+    filename = sanitize_filename(raw_name, fallback_name)
+    if mime_ext:
+        stem, dot, ext = filename.rpartition(".")
+        if not dot or (not raw_name and not url_name and filename == "download.bin"):
+            base_stem = filename if not dot else (stem or "download")
+            filename = sanitize_filename(base_stem + mime_ext, "download" + mime_ext)
     size = body.get("size") or body.get("totalBytes") or body.get("fileSize")
     try:
         size = int(size) if size is not None else None
@@ -148,7 +194,7 @@ def parse_handoff(body: dict, default_connections: Optional[int] = None) -> Hand
         cookie=str(body.get("cookie") or "")[:65536],
         user_agent=str(body.get("userAgent") or body.get("user_agent") or "")[:1024],
         origin=str(body.get("origin") or "")[:2048],
-        mime=str(body.get("mime") or body.get("contentType") or "")[:256],
+        mime=mime,
         size=size,
         connections=connections,
         proxy=body.get("proxy") or None,
