@@ -4,7 +4,8 @@
   <meta charset="utf-8" />
   <title>via54dl 接管设置</title>
   <style>
-    body { font: 13px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif; margin: 20px; width: 420px; color: #222; }
+    body { font: 13px/1.6 "Inter", "Segoe UI", "Microsoft YaHei UI", sans-serif; margin: 20px; width: 440px; color: #071842; background: #f2f6fd; }
+    button { background: #0866ff; color: #fff; border: none; border-radius: 8px; font-weight: 600; }
     h1 { font-size: 15px; margin: 0 0 4px; }
     p.hint { color: #666; margin: 0 0 16px; }
     label { display: block; margin: 10px 0 4px; font-weight: 600; }
@@ -18,8 +19,8 @@
   </style>
 </head>
 <body>
-  <h1>via54dl 下载接管</h1>
-  <p class="hint">先在命令行启动控制面：<code>via54dl serve</code></p>
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><img src="icons/via54lab-navbar.png" alt="via54Lab" style="height:22px;width:auto"/><h1 style="margin:0;color:#0866ff">via54dl 下载接管</h1></div>
+  <p class="hint">直接运行桌面版 <code>via54Download</code>（默认在后台自动开启本机 <code>:8770</code> 接口），或在命令行运行 <code>via54dl serve</code>。</p>
 
   <div class="row">
     <input type="checkbox" id="enabled" />
@@ -46,6 +47,21 @@
     <input type="checkbox" id="notify" />
     <label for="notify" style="margin:0">接管成功时弹通知</label>
   </div>
+  <div class="row">
+    <input type="checkbox" id="sniffMedia" />
+    <label for="sniffMedia" style="margin:0">启用网页视频/音频自动探测（支持 HLS/MP4）</label>
+  </div>
+  <div class="row">
+    <input type="checkbox" id="floatingButton" />
+    <label for="floatingButton" style="margin:0">在视频页面显示悬浮下载按钮（类 IDM）</label>
+  </div>
+  <div class="row">
+    <input type="checkbox" id="sniffImages" />
+    <label for="sniffImages" style="margin:0">同时探测网页高清图片与文档/字幕资源</label>
+  </div>
+
+  <label for="minImageKB">图片最小探测体积（KB，过滤小图标）</label>
+  <input type="number" id="minImageKB" min="1" step="5" />
 
   <button id="save">保存</button>
   <button id="test">连接测试</button>
