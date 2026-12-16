@@ -307,6 +307,13 @@ python tests/e2e_smoke.py
 
 popup 面板展示最近任务的速度与进度；badge 显示活跃任务数。
 
+---
+
+## 🌐 Architecture & Technical Comparison | via54Lab Portal
+
+- **Canonical Blog Comparison / 深度对比与架构解析**：[via54Download & via54Larkgroups vs IDM, Aria2 & Cloud-Only Sync: Sovereign Local-First Capture & Corpus Archival](https://via54.net/index/blog/via54download-larkgroups-vs-idm-aria2-cloud-sync.html)
+- **via54Lab Studio Portal & Enterprise Solutions / 实验室总入口与企业级方案**：[via54.net/index/](https://via54.net/index/) · [Enterprise Solutions](https://via54.net/index/solutions.html)
+
 ## 许可
 
 MIT
