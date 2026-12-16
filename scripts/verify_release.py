@@ -89,8 +89,11 @@ def check_zipapp(dist: Path, version: str) -> list[str]:
     return problems
 
 
-def check_binaries(dist: Path) -> list[str]:
+def check_binaries(dist: Path, version: str) -> list[str]:
+    import platform
+
     problems: list[str] = []
+    host_os = {"windows": "windows", "linux": "linux", "darwin": "macos"}.get(platform.system().lower(), "")
     for path in dist.glob("via54dl-*"):
         if path.suffix in {".pyz", ".whl", ".gz"}:
             continue
@@ -98,6 +101,13 @@ def check_binaries(dist: Path) -> list[str]:
             continue
         if not path.is_file() or path.stat().st_size < 1024 * 1024:
             problems.append(f"二进制体积异常：{path.name}")
+            continue
+        if host_os and f"-{host_os}-" in path.name and path.name.startswith(f"via54dl-{version}-"):
+            res = subprocess.run([str(path), "--version"], capture_output=True, text=True, timeout=15)
+            if res.returncode != 0:
+                problems.append(f"CLI 二进制 --version 失败 ({path.name}): {(res.stderr or res.stdout)[:200]}")
+            elif version not in res.stdout:
+                problems.append(f"CLI 二进制版本异常 ({path.name}): {res.stdout.strip()}")
     return problems
 
 
@@ -111,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"校验 {dist}（版本 {version}）")
 
     problems = (check_wheel(dist, version) + check_sdist(dist, version)
-                + check_zipapp(dist, version) + check_binaries(dist))
+                + check_zipapp(dist, version) + check_binaries(dist, version))
     if problems:
         print("存在问题：")
         for item in problems:

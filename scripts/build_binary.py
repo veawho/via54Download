@@ -16,6 +16,7 @@ PyInstaller 不支持交叉编译，所以：
 from __future__ import annotations
 
 import argparse
+import os
 import platform
 import shutil
 import sys
@@ -68,6 +69,18 @@ def build(dist_dir: Path | None = None, onefile: bool = True, gui: bool = False)
     assets_dir = ROOT / "via54dl" / "assets"
     sep = ";" if platform_name == "windows" else ":"
     work = Path(tempfile.mkdtemp(prefix="via54dl-pyinstaller-"))
+    root_str = str(ROOT)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    existing_pypath = os.environ.get("PYTHONPATH", "")
+    pypath_parts = [p for p in existing_pypath.split(os.pathsep) if p] if existing_pypath else []
+    if root_str not in pypath_parts:
+        os.environ["PYTHONPATH"] = os.pathsep.join([root_str, *pypath_parts]) if pypath_parts else root_str
+    submodules = sorted(
+        f"via54dl.{p.stem}"
+        for p in (ROOT / "via54dl").glob("*.py")
+        if p.stem not in {"__init__", "__main__"}
+    )
     try:
         args = [
             str(entry),
@@ -77,6 +90,10 @@ def build(dist_dir: Path | None = None, onefile: bool = True, gui: bool = False)
             "--specpath", str(work),
             "--paths", str(ROOT),
             "--collect-submodules", "via54dl",
+        ]
+        for mod in submodules:
+            args += ["--hidden-import", mod]
+        args += [
             "--windowed" if gui else "--console",
             "--noconfirm",
             "--clean",
