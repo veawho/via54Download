@@ -23,6 +23,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _console import force_utf8_console  # noqa: E402  (scripts/ 下同级模块)
+
+force_utf8_console()
+
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 ENTRY = Path(__file__).resolve().parent / "cli_entry.py"
@@ -49,15 +54,19 @@ def platform_tag() -> tuple[str, str]:
     return name, arch
 
 
-def build(dist_dir: Path | None = None, onefile: bool = True, gui: bool = False) -> Path | None:
+def build(dist_dir: Path | None = None, onefile: bool = True, gui: bool = False,
+          strict: bool = False) -> Path | None:
     dist_dir = Path(dist_dir or DIST).resolve()
     dist_dir.mkdir(parents=True, exist_ok=True)
 
     try:
         import PyInstaller.__main__ as pyinstaller_main
     except ImportError:
-        print("未安装 PyInstaller，跳过二进制构建。安装方式：pip install pyinstaller",
-              file=sys.stderr)
+        message = "未安装 PyInstaller，跳过二进制构建。安装方式：pip install pyinstaller"
+        if strict:
+            # CI 场景：缺少打包器必须让流水线失败，而不是"成功但没产物"
+            raise SystemExit(message)
+        print(message, file=sys.stderr)
         return None
 
     version = read_version()
@@ -121,14 +130,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--onedir", action="store_true", help="使用目录模式而非单文件")
     parser.add_argument("--gui", action="store_true", help="只构建桌面 GUI（Windows 无控制台窗口）")
     parser.add_argument("--all", action="store_true", help="同时构建 CLI 与 GUI 两个产物")
+    parser.add_argument("--strict", action="store_true",
+                        help="严格模式：缺少 PyInstaller 或产物缺失时以非零码退出（CI 使用）")
     parser.add_argument("--out", default=str(DIST), help="输出目录，默认 dist/")
     args = parser.parse_args(argv)
     onefile = not args.onedir
     if args.all:
-        build(Path(args.out), onefile=onefile, gui=False)
-        build(Path(args.out), onefile=onefile, gui=True)
+        results = [
+            build(Path(args.out), onefile=onefile, gui=False, strict=args.strict),
+            build(Path(args.out), onefile=onefile, gui=True, strict=args.strict),
+        ]
+        missing = [str(r) for r in results if r is None]
+        if args.strict and missing:
+            print(f"严格模式下缺少产物：{', '.join(missing) if missing else '未知'}", file=sys.stderr)
+            return 1
     else:
-        build(Path(args.out), onefile=onefile, gui=args.gui)
+        produced = build(Path(args.out), onefile=onefile, gui=args.gui, strict=args.strict)
+        if args.strict and produced is None:
+            return 1
     return 0
 
 

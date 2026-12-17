@@ -15,6 +15,22 @@
 - 已安装扩展的用户需要在 `edge://extensions` 对该扩展点一次「重新加载」，
   Edge 的 `Preferences` 会缓存旧 manifest 名称，重载后才显示新品牌名。
 
+### 修复（发布流水线）
+
+- Windows 运行器（cp1252 代码页）下中文 `print` 触发 `UnicodeEncodeError`，免 Python 可执行
+  构建步骤直接失败：新增 `scripts/_console.py` 统一把 stdout/stderr 切到 UTF-8，并在工作流
+  注入 `PYTHONUTF8=1` / `PYTHONIOENCODING=utf-8`。
+- `publish` 原先依赖 `binary` 矩阵全绿，任一平台失败就完全不发布：改为通用包成功即发布，
+  平台二进制缺失只在日志给出 `::warning`，不再阻断 Release 生成。
+- macOS 运行器 `macos-13` 已退役（报 `configuration 'macos-14-arm64-us-default' is not supported`）：
+  Intel 改用 `macos-15-intel`，Apple Silicon 使用 `macos-latest`，并对平台构建加
+  `continue-on-error`，单平台异常不影响整体发布。
+- PyInstaller 固定为 `6.22.3`（本机验证版本），不再升级到最新，避免版本漂移导致构建行为变化。
+- Linux 运行器固定 `ubuntu-22.04`（glibc 2.35），避免 `ubuntu-latest` 升版后产出的二进制造就过高的
+  glibc 下限。
+- `build_binary.py` 新增 `--strict`：缺 PyInstaller 或产物缺失时以非零码退出，CI 不再出现
+  "步骤绿色但没有产物"。
+
 ## 2.4.2 — 2026-12-05
 
 ### 新增

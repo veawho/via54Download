@@ -21,6 +21,11 @@ import sys
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _console import force_utf8_console  # noqa: E402  (scripts/ 下同级模块)
+
+force_utf8_console()
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
