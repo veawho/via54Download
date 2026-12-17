@@ -30,6 +30,12 @@
   glibc 下限。
 - `build_binary.py` 新增 `--strict`：缺 PyInstaller 或产物缺失时以非零码退出，CI 不再出现
   "步骤绿色但没有产物"。
+- macOS 图标格式错误导致两个 Apple 平台构建失败（`only ('icns',) images may be used as icons`）：
+  新增 `scripts/make_icns.py`（纯标准库，从 .ico 提取 PNG 封装为 .icns），仓库内置
+  `via54dl/assets/via54Download.icns`，`build_binary.py` 按平台选图标（Windows .ico /
+  macOS .icns / Linux .png）；同时把 assets 纳入 wheel 与 sdist，pip 安装版也带图标。
+- `verify_release.py` 对单文件可执行的 `--version` 自检超时从 15s 放宽到 180s
+  （可用 `VIA54DL_EXE_TIMEOUT` 覆盖）：冷启动需先解包，实测 20s 以上，原阈值会误报失败。
 
 ## 2.4.2 — 2026-12-05
 

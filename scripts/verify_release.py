@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -108,7 +109,10 @@ def check_binaries(dist: Path, version: str) -> list[str]:
             problems.append(f"二进制体积异常：{path.name}")
             continue
         if host_os and f"-{host_os}-" in path.name and path.name.startswith(f"via54dl-{version}-"):
-            res = subprocess.run([str(path), "--version"], capture_output=True, text=True, timeout=15)
+            # 单文件可执行首次启动要先解包，实测冷启动可达 20s 以上（叠加杀软扫描），
+            # 15s 会对正常产物误报超时；允许用环境变量覆盖。
+            exe_timeout = int(os.environ.get("VIA54DL_EXE_TIMEOUT", "180"))
+            res = subprocess.run([str(path), "--version"], capture_output=True, text=True, timeout=exe_timeout)
             if res.returncode != 0:
                 problems.append(f"CLI 二进制 --version 失败 ({path.name}): {(res.stderr or res.stdout)[:200]}")
             elif version not in res.stdout:

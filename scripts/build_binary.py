@@ -54,6 +54,23 @@ def platform_tag() -> tuple[str, str]:
     return name, arch
 
 
+# 各平台 PyInstaller 接受的图标格式（传错格式会直接报错，例如 macOS 只认 .icns）
+ICON_CANDIDATES = {
+    "windows": ("via54Download.ico", "via54Download.png"),
+    "macos": ("via54Download.icns", "via54Download.png"),
+    "linux": ("via54Download.png", "via54Download.ico"),
+}
+
+
+def pick_icon(platform_name: str, assets_dir: Path) -> Path | None:
+    """按平台挑选存在的图标文件；一个都没有时返回 None（PyInstaller 使用默认图标）。"""
+    for name in ICON_CANDIDATES.get(platform_name, ("via54Download.png",)):
+        candidate = assets_dir / name
+        if candidate.exists():
+            return candidate
+    return None
+
+
 def build(dist_dir: Path | None = None, onefile: bool = True, gui: bool = False,
           strict: bool = False) -> Path | None:
     dist_dir = Path(dist_dir or DIST).resolve()
@@ -74,8 +91,8 @@ def build(dist_dir: Path | None = None, onefile: bool = True, gui: bool = False,
     exe_suffix = ".exe" if platform_name == "windows" else ""
     entry = GUI_ENTRY if gui else ENTRY
     name = "via54dl-gui" if gui else "via54dl"
-    ico_path = ROOT / "via54dl" / "assets" / "via54Download.ico"
     assets_dir = ROOT / "via54dl" / "assets"
+    icon_path = pick_icon(platform_name, assets_dir)
     sep = ";" if platform_name == "windows" else ":"
     work = Path(tempfile.mkdtemp(prefix="via54dl-pyinstaller-"))
     root_str = str(ROOT)
@@ -108,8 +125,8 @@ def build(dist_dir: Path | None = None, onefile: bool = True, gui: bool = False,
             "--clean",
             "--onefile" if onefile else "--onedir",
         ]
-        if ico_path.exists():
-            args += ["--icon", str(ico_path)]
+        if icon_path is not None:
+            args += ["--icon", str(icon_path)]
         if assets_dir.exists():
             args += ["--add-data", f"{assets_dir}{sep}via54dl/assets"]
         pyinstaller_main.run(args)

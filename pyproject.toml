@@ -31,3 +31,6 @@ via54dl-gui = "via54dl.gui:main"
 
 [tool.setuptools]
 packages = ["via54dl"]
+
+[tool.setuptools.package-data]
+via54dl = ["assets/*.ico", "assets/*.icns", "assets/*.png"]

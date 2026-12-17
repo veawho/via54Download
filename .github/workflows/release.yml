@@ -17,6 +17,8 @@ name: release
 #   5. 运行器不追 latest：Linux 固定 ubuntu-22.04（glibc 2.35，产物向下兼容更广），
 #      避免 ubuntu-latest 升版后产出的二进制在旧发行版上无法启动。
 #   6. 二进制构建走 --strict：缺 PyInstaller 或产物缺失一律非零退出，杜绝"绿色但无产物"。
+#   7. 图标按平台取用：Windows .ico / macOS .icns / Linux .png。macOS 传 .ico 会直接抛
+#      "only ('icns',) images may be used as icons"，icns 由 scripts/make_icns.py 离线生成并入库。
 
 on:
   push:
@@ -77,7 +79,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: 安装 PyInstaller
-        run: python -m pip install "pyinstaller==6.22.3"
+        run: python -m pip install "pyinstaller==6.22.3" pillow
       - name: 构建单文件可执行（桌面 GUI + 命令行）
         run: python scripts/build_binary.py --all --strict
       - uses: actions/upload-artifact@v4
