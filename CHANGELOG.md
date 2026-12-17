@@ -2,18 +2,7 @@
 
 本项目遵循语义化版本。日期为发布日。
 
-## 2.4.3 — 2026-12-17
-
-### 变更
-
-- 浏览器扩展品牌命名统一：`manifest.json`、`options.html` 中的旧标识 `via54dl` 全部改为
-  `via54Download`，扩展名称、说明与选项页标题、H1 保持一致，不再出现两套叫法。
-- 版本号在 `manifest.json`、`pyproject.toml`、`via54dl/__init__.py`、`API_VERSION` 四处同步递增。
-
-### 注意
-
-- 已安装扩展的用户需要在 `edge://extensions` 对该扩展点一次「重新加载」，
-  Edge 的 `Preferences` 会缓存旧 manifest 名称，重载后才显示新品牌名。
+## 2.4.4 — 2026-12-17
 
 ### 修复（发布流水线）
 
@@ -36,6 +25,24 @@
   macOS .icns / Linux .png）；同时把 assets 纳入 wheel 与 sdist，pip 安装版也带图标。
 - `verify_release.py` 对单文件可执行的 `--version` 自检超时从 15s 放宽到 180s
   （可用 `VIA54DL_EXE_TIMEOUT` 覆盖）：冷启动需先解包，实测 20s 以上，原阈值会误报失败。
+
+#### 已修
+
+- Windows / Linux / macOS（Intel、Apple Silicon）四平台构建全部通过，GitHub Actions 自动发布链路
+  恢复可用；此前的 `v2.4.3` 资产是本地构建后手工上传的。
+
+## 2.4.3 — 2026-12-17
+
+### 变更
+
+- 浏览器扩展品牌命名统一：`manifest.json`、`options.html` 中的旧标识 `via54dl` 全部改为
+  `via54Download`，扩展名称、说明与选项页标题、H1 保持一致，不再出现两套叫法。
+- 版本号在 `manifest.json`、`pyproject.toml`、`via54dl/__init__.py`、`API_VERSION` 四处同步递增。
+
+### 注意
+
+- 已安装扩展的用户需要在 `edge://extensions` 对该扩展点一次「重新加载」，
+  Edge 的 `Preferences` 会缓存旧 manifest 名称，重载后才显示新品牌名。
 
 ## 2.4.2 — 2026-12-05
 

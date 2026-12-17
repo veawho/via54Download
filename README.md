@@ -249,13 +249,13 @@ Linux / macOS（默认装到 `~/.local/bin/via54dl`）：
 
 ```bash
 sh scripts/install.sh                       # 自动挑选同目录下的平台二进制或 pyz
-sh scripts/install.sh dist/via54dl-2.4.3-linux-x86_64 ~/.local/bin
+sh scripts/install.sh dist/via54dl-2.4.4-linux-x86_64 ~/.local/bin
 ```
 
 三平台通用的免安装方式（只需 Python）：
 
 ```bash
-pip install dist/via54download-2.4.3-py3-none-any.whl
+pip install dist/via54download-2.4.4-py3-none-any.whl
 via54dl --version
 ```
 

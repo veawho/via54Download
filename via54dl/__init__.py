@@ -7,7 +7,7 @@
 到低并发，避免 TCP 窗口争用导致的吞吐下降。
 """
 
-__version__ = "2.4.3"
+__version__ = "2.4.4"
 
 from .engine import (CANCELED, COMPLETED, DOWNLOADING, ERROR, PAUSED, PENDING,
                      DownloadTask, Fetcher, TaskSnapshot, human_size,
