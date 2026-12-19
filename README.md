@@ -13,10 +13,10 @@ AIGC:
   <img src="./assets/via54-icon-128.png?v=62" alt="via54Download" width="64" height="64" />
   <br/>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/via54lab-lockup-horizontal-dark.svg?v=70" />
-    <img src="./assets/via54lab-lockup-horizontal.svg?v=70" alt="via54Lab" height="28" />
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/via54lab-mark-dark.svg?v=71" />
+    <img src="./assets/via54lab-mark.svg?v=71" alt="54" height="36" />
   </picture>
-  <p><strong>via54Download</strong> · <a href="https://via54.net/index/">via54Lab · Scalable Automation Lab</a></p>
+  <p><strong>via54Download</strong></p>
 </div>
 <!-- via54Lab-brand-header:end -->
 
@@ -316,3 +316,15 @@ popup 面板展示最近任务的速度与进度；badge 显示活跃任务数�
 
 MIT
 *（内容由AI生成，仅供参考）*
+
+<!-- via54Lab-brand-footer:start -->
+<br/>
+---
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/via54lab-lockup-horizontal-dark.svg?v=71" />
+    <img src="./assets/via54lab-lockup-horizontal.svg?v=71" alt="via54Lab · Scalable Automation Lab" height="30" />
+  </picture>
+  <p><sub><a href="https://via54.net/index/">via54Lab · Scalable Automation Lab</a> · Brand Protocol v7.1 (D4)</sub></p>
+</div>
+<!-- via54Lab-brand-footer:end -->
