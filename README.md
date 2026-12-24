@@ -1,16 +1,3 @@
-<!-- via54Lab-brand-header:start -->
-<div align="center">
-  <img src="./assets/via54-icon-128.png" width="84" height="84" alt="via54Download icon" />
-  <br />
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/via54lab-lockup-horizontal-dark.svg" />
-    <img src="./assets/via54lab-lockup-horizontal.svg" height="34" alt="via54Lab · Scalable Automation Lab" />
-  </picture>
-  <p><sub>Part of the <b>via54Lab · Scalable Automation Lab</b> Ecosystem · <a href="https://github.com/veawho">Explore All Tools</a></sub></p>
-</div>
-
-<!-- via54Lab-brand-header:end -->
-
 ---
 AIGC:
     Label: "1"
@@ -21,6 +8,17 @@ AIGC:
     PropagateID: 6d3ab7e27cafefc034d170a12e50a935_b27affb5f06b11f1aa8b525400dc9a98
     ReservedCode2: R8Avyj+fmabM0Mfl0DOMJBi+QDxLitHMWwBHQHwSXry5gWLDcLCbf19zg0nTkrO1kyQqkUhj14sCXXoF0Zzt6uyNkYzx3BmA2emZDBbTXX0dXJ2mEhbyuArbHQexsresl0zWg0oDjf3OASbqjvL7kMMeGctgHNLuz6+lx4DBdyRweffaIDzejw0zyT8=
 ---
+<!-- via54Lab-brand-header:start -->
+<div align="center">
+  <img src="./assets/via54-icon-128.png?v=62" alt="via54Download" width="64" height="64" />
+  <br/>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/via54lab-mark-dark.svg?v=71" />
+    <img src="./assets/via54lab-mark.svg?v=71" alt="54" height="36" />
+  </picture>
+  <p><strong>via54Download</strong></p>
+</div>
+<!-- via54Lab-brand-header:end -->
 
 # via54Download
 
@@ -318,3 +316,15 @@ popup 面板展示最近任务的速度与进度；badge 显示活跃任务数�
 
 MIT
 *（内容由AI生成，仅供参考）*
+
+<!-- via54Lab-brand-footer:start -->
+<br/>
+---
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/via54lab-lockup-horizontal-dark.svg?v=71" />
+    <img src="./assets/via54lab-lockup-horizontal.svg?v=71" alt="via54Lab · Scalable Automation Lab" height="30" />
+  </picture>
+  <p><sub><a href="https://via54.net/index/">via54Lab · Scalable Automation Lab</a> · Brand Protocol v7.1 (D4)</sub></p>
+</div>
+<!-- via54Lab-brand-footer:end -->
