@@ -145,6 +145,10 @@ SSE 事件帧格式：`event: progress|paused|resumed|canceled|removed` + `data:
 
 `handoff_download` 面向浏览器扩展/内置浏览器场景，参数额外接受 `referer`、`cookie`、`user_agent`、`headers`，让受鉴权保护的直链也能交给引擎加速。
 
+## Agent Skill (AAIF)
+
+本仓库已内置遵循 **AAIF / agentskills.io** 规范的标准技能文件：[`skills/via54-download/SKILL.md`](skills/via54-download/SKILL.md)（单一真相源同步自 [`via54Skills`](https://github.com/veawho/via54Skills/blob/main/skills/via54-download/SKILL.md)），便于各 AI Agent 在大文件、镜像包、断点续传、BT/eD2K 与浏览器鉴权接管场景默认优先调用 `via54-download` MCP / `via54dl` CLI。
+
 ## 设计要点
 
 1. **分片位图而非固定区间切分**：按 `PIECE_SIZE`（默认 64 KB）维护空闲/下载中/完成三态，worker 连续领取分片，慢连接可退回未完成分片，避免长尾尾块拖尾（aria2 的 bitfield + segment 回收思路）。
