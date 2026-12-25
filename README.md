@@ -20,6 +20,16 @@ AIGC:
 </div>
 <!-- via54Lab-brand-header:end -->
 
+<!-- via54Lab-growth-cta:start -->
+<p align="center">
+  <a href="https://via54.net/index/tool-via54download.html"><strong>🚀 原理与教程</strong></a> · 
+  <a href="https://via54.net/index/blog/via54download-larkgroups-vs-idm-aria2-cloud-sync.html"><strong>📖 采集引擎横评</strong></a> · 
+  <a href="https://via54.net/mcp"><strong>🔌 MCP Index</strong></a> · 
+  <a href="https://via54.net/index/services.html?utm_source=github&utm_medium=readme&utm_campaign=via54Download"><strong>🛠️ 私有化部署 / 定制开发评估（30秒测算）</strong></a>
+</p>
+<p align="center"><sub>Enterprise private deployment, RAG tuning &amp; custom MCP integration — <a href="https://via54.net/index/services.html?utm_source=github&utm_medium=readme&utm_campaign=via54Download">get a 30s estimate &amp; full source code delivery on via54.net</a>.</sub></p>
+<!-- via54Lab-growth-cta:end -->
+
 # via54Download
 
 零第三方依赖的 Python 多连接下载引擎，**桌面图形界面 + Agent 控制面并存**：既是一个带窗口的常规下载器（任务列表、进度、暂停/继续/删除、剪贴板监听），也对外暴露 CLI、HTTP REST 与 MCP stdio 三种控制面，任何 agent（含大模型工具链）都能直接驱动。
