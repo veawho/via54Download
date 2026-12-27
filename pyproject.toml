@@ -8,7 +8,7 @@ version = "2.4.4"
 description = "Zero-dependency multi-connection download engine with a desktop GUI, REST and MCP control planes for agents"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = { text = "LicenseRef-via54Lab-SAL-Permissive-NoClaudeCode-1.0" }
 authors = [{ name = "Devin Wei", email = "veawho@gmail.com" }]
 keywords = ["download", "http", "range", "multi-connection", "mcp", "agent", "aria2-alternative", "bittorrent", "metalink", "sse", "gui", "desktop", "tkinter"]
 classifiers = [
