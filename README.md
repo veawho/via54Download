@@ -31,7 +31,7 @@ AIGC:
 <!-- via54Lab-growth-cta:end -->
 
 <!-- via54Lab-tagline:start -->
-> **大文件切片狂飙，断了也能从断点稳稳接上。**
+> **大文件多线程全速下载，断了也能从断点稳稳接上。**
 >
 > *Split big files across lanes. Pause, drop, resume without starting over.*
 <!-- via54Lab-tagline:end -->
