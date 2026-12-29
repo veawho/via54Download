@@ -28,6 +28,7 @@ AIGC:
   <a href="https://via54.net/index/services.html?utm_source=github&utm_medium=readme&utm_campaign=via54Download"><strong>🛠️ 私有化部署 / 定制开发评估（30秒测算）</strong></a>
 </p>
 <p align="center"><sub>Want this running behind your firewall in 2–4 weeks? — <a href="https://via54.net/index/services.html?utm_source=github&utm_medium=readme&utm_campaign=via54Download">get a 30s estimate &amp; full source code delivery on via54.net</a>.</sub></p>
+<p align="center"><a href="https://glama.ai/mcp/servers/veawho/via54Download"><img src="https://glama.ai/mcp/servers/veawho/via54Download/badges/score.svg" alt="via54Download MCP server quality score" height="20" /></a></p>
 <!-- via54Lab-growth-cta:end -->
 
 <!-- via54Lab-tagline:start -->
