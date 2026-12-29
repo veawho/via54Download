@@ -1,0 +1,82 @@
+# via54Download
+
+> via54Download（Python 包 `via54dl`）是一个零运行时依赖的多连接分段下载引擎，同时作为 MCP server 通过 stdio 暴露 9 个工具，让 agent 直接完成 URL 探测、排队下载、暂停/恢复/取消、浏览器登录态接续与会话级吞吐查询。
+
+- MCP 传输：stdio（JSON-RPC 2.0；协议走 stdout，日志走 stderr）
+- MCP 入口：`via54dl/mcp_server.py`
+- 工具总数：9（只读 4 / 非只读 5）
+- 说明：本文所有相对路径均以仓库根为基准；工具名与读写属性直接从源码核对，不采用 README 宣传口径。
+
+## MCP 工具
+
+| 工具 | 用途 | 读写 |
+|---|---|---|
+| `download` | 把 HTTP/HTTPS URL、`.torrent`/`.metalink`/magnet/eD2K 链接或 HLS 流入队，多连接分段下载到目标目录 | 写（联网） |
+| `probe_url` | 探测 URL 的大小、是否支持 Range 与响应头，只做探测不落盘 | 只读 |
+| `list_downloads` | 列出当前全部下载任务及状态 | 只读 |
+| `get_download` | 查询单个任务的进度、速度、剩余时间、保存路径与错误 | 只读 |
+| `pause_download` | 暂停指定任务并保留已完成分片 | 写 |
+| `resume_download` | 恢复已暂停/失败的任务继续下载 | 写（联网） |
+| `cancel_download` | 取消任务（destructiveHint=true，删除任务及其已下载数据） | 写 |
+| `handoff_download` | 接管浏览器登录态，把需鉴权的下载转交本引擎继续 | 写（联网） |
+| `download_stats` | 查看全局下载吞吐与并发统计 | 只读 |
+
+## 安装与启动
+
+### 本地 stdio 启动
+
+```bash
+# 依赖：Python 3.10+，仅标准库（无需 pip install）
+python -m via54dl.mcp_server --dir /path/to/downloads --max-tasks 4
+```
+
+- `--dir`：默认下载目录，缺省为当前工作目录；
+- `--max-tasks`：并发任务上限，缺省取 `via54dl/config.py` 的 `MAX_CONCURRENT_TASKS`。
+- MCP 客户端配置示例：
+
+```json
+{"mcpServers":{"via54download":{"command":"python","args":["-m","via54dl.mcp_server","--dir","/path/to/downloads"]}}}
+```
+
+### Docker
+
+```bash
+docker build -t via54download .
+docker run --rm -i -v /host/downloads:/downloads via54download
+```
+
+镜像内 CMD 为 `python -m via54dl.mcp_server --dir /downloads`，以 uid 10001 非 root 运行；`-i` 必须保留，stdio 传输依赖容器 stdin/stdout。
+
+### 其他入口
+
+- CLI：`python -m via54dl.cli --help`（同一引擎的命令行封装）。
+
+## 环境变量
+
+| 变量 | 作用 | 必要性 |
+|---|---|---|
+| `NO_PROXY` | 代理绕过列表，分段下载与探测走直连时使用 | 可选 |
+| `VIA54_DISABLE_TRAY` | 为 `1` 时关闭 GUI 托盘图标（仅桌面 GUI 入口相关，MCP stdio 不读取） | 可选 |
+
+## 关键文档入口
+
+- [`README.md`](README.md) — 功能总览、架构与使用说明
+- [`CHANGELOG.md`](CHANGELOG.md) — 版本变更记录
+- [`LICENSE`](LICENSE) — 许可证全文与 SPDX 标识符
+- [`NOTICE`](NOTICE) — 第三方组件与归属声明
+- [`glama.json`](glama.json) — Glama 目录元数据（maintainers 声明）
+- [`pyproject.toml`](pyproject.toml) — 包元数据与 `license` 字段
+- [`requirements.txt`](requirements.txt) — 运行依赖清单
+- [`Dockerfile`](Dockerfile) — 容器构建与 stdio 启动方式
+- [`via54dl/mcp_server.py`](via54dl/mcp_server.py) — MCP server 实现（工具定义与 `main()` 启动参数）
+
+## 已知限制
+
+- `handoff_download` 依赖外部浏览器会话，容器内无浏览器时该工具不可用。
+- `pyproject.toml` 的 Trove classifier 仍保留 `License :: OSI Approved :: MIT License`，与实际根 `LICENSE`（SAL-Permissive）不一致，以 `LICENSE` 为准。
+
+## 许可证
+
+- SPDX 标识符：`LicenseRef-via54Lab-SAL-Permissive-NoClaudeCode-1.0`
+- 全文：[`LICENSE`](LICENSE)（本仓库根目录；以上述标识符为准）
+- 商用/二次分发前请阅读 `LICENSE` 全文，注意其中对特定 AI 编码助手的使用限制条款。

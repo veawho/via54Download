@@ -13,7 +13,9 @@ authors = [{ name = "Devin Wei", email = "veawho@gmail.com" }]
 keywords = ["download", "http", "range", "multi-connection", "mcp", "agent", "aria2-alternative", "bittorrent", "metalink", "sse", "gui", "desktop", "tkinter"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
+    # 本项目采用 via54Lab Source-Available License（Permissive / Anti-Claude-Code 变体），非 OSI 认可许可证；
+    # PyPI classifier 无自定义 SPDX 选项，故按最近似条目申报，真实条款见 LICENSE 文件与上方 license 字段。
+    "License :: Other/Proprietary License",
     "Operating System :: OS Independent",
     "Topic :: Internet :: WWW/HTTP",
 ]
