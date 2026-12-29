@@ -2,6 +2,36 @@
 
 本项目遵循语义化版本。日期为发布日。
 
+## 未发布
+
+### 修复（任务状态机与浏览器接管）
+
+- `pause_download` 对已结束任务回假成功：引擎的 `pause()` 返回的是「当前状态字符串」而非
+  布尔值，`TaskManager.pause()` 把 `"completed"` / `"error"` / `"canceled"` 这类非空串当成了
+  `True`，于是早已完成的任务也会收到「已暂停。」并广播一条假的 `paused` 事件。改为只有真正
+  进入 `PAUSED` 才返回成功，其余情况如实回失败并带上当前状态。
+
+- `resume_download` 在失败任务上假成功：`TaskManager.resume()` 放行 `ERROR` 后直接 `_launch()`，
+  而 `DownloadTask.start()` 与 `BittorrentTask.start()` 只接受 `PENDING` / `PAUSED`，`ERROR` 态
+  静默 `return`，任务一动不动却回「已恢复。」。现在：
+
+  - 新增 `STARTABLE_STATES`（`PENDING`/`PAUSED`/`ERROR`），HTTP 与 BT 引擎的 `start()` 接受
+    `ERROR`，与 HLS、eD2K 原本的行为对齐；
+  - 从失败态重启时清掉上一轮的 `error`、`_fatal`、`_need_single`、`_abort`，BT/eD2K 另外
+    清 `_finished`，否则 `wait()` 会立刻返回旧终态、快照里还挂着过期报错；
+  - `TaskManager.resume()` 按 `STARTABLE_STATES` 判定，并在重启前等旧工作线程收尾（最多 3 秒），
+    避免同一任务两条线程并发写同一个文件。
+
+- `handoff_download` 把登录页当成品：服务端 302 到登录页后最终响应是 `200 + text/html`，引擎
+  照常下载，最后把几 KB 网页写进 `.mp4` 并标记 `completed`。新增 `reject_html` 校验，落在探测
+  之后、写盘之前：调用方声明要二进制资源（mime 与文件名都不指向网页）时，收到 HTML 响应直接
+  判失败并说明原因，不留假成品；真的在存网页（mime 为 HTML 或 `.html`/`.htm`/`.mht`）时不拦。
+
+### 变更（MCP 工具描述）
+
+- `pause_download`、`resume_download`、`handoff_download` 的中英双语描述同步到新行为：去掉
+  「成功文案不可信、请自行复核」这类免责表述，改为准确的状态契约与失败原因说明。
+
 ## 2.4.4 — 2026-12-17
 
 ### 修复（发布流水线）

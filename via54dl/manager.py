@@ -16,8 +16,9 @@ from .ed2kengine import Ed2kTask
 from .ed2klink import is_ed2k_source
 from .hlsengine import HlsTask, is_hls_source, normalize_hls_filename
 from .metalink import MetalinkError, is_metalink_source, parse_metalink
-from .engine import (CANCELED, COMPLETED, ERROR, PAUSED, PENDING, DownloadTask,
-                     TaskSnapshot, human_size, human_speed, suggest_filename)
+from .engine import (CANCELED, COMPLETED, ERROR, PAUSED, PENDING,
+                     STARTABLE_STATES, DownloadTask, TaskSnapshot, human_size,
+                     human_speed, suggest_filename)
 
 
 class _ConcurrencyGate:
@@ -148,7 +149,8 @@ class TaskManager:
                upload_rate: Optional[float] = None,
                upload_enabled: Optional[bool] = None,
                ed2k_servers: Optional[List[str]] = None,
-               mime: str = "") -> TaskSnapshot:
+               mime: str = "",
+               reject_html: bool = False) -> TaskSnapshot:
         extra_sources: Optional[List[str]] = None
         verify_sha256: Optional[str] = None
         # Metalink：解析镜像清单，交给 HTTP 多连接引擎做多源聚合
@@ -257,6 +259,7 @@ class TaskManager:
                 sources=extra_sources,
                 verify_sha256=verify_sha256,
                 on_progress=self._on_task_progress,
+                reject_html=reject_html,
             )
         with self._lock:
             self._tasks[task.id] = task
@@ -276,16 +279,24 @@ class TaskManager:
                 time.sleep(0.1)
         return task.snapshot()
 
-    def _launch(self, task: DownloadTask) -> None:
-        """受并发信号量约束地启动任务。"""
+    def _launch(self, task: DownloadTask) -> threading.Event:
+        """受并发信号量约束地启动任务。
+
+        返回一个「start() 已被调用」的信号：调用方（如 resume）据此等一小会儿再
+        取快照，避免刚点恢复就拍到旧的 paused/error 状态。
+        """
+        started = threading.Event()
+
         def runner() -> None:
             self._sem.acquire()
             try:
                 task.start()
             finally:
+                started.set()
                 self._sem.release()
 
         threading.Thread(target=runner, name=f"run-{task.id}", daemon=True).start()
+        return started
 
     def set_max_concurrent(self, value: int) -> int:
         """运行期调整「同时下载任务数」上限，排队中的任务立即按新上限放行。"""
@@ -326,19 +337,34 @@ class TaskManager:
     def pause(self, task_id: str) -> bool:
         with self._lock:
             task = self._tasks.get(task_id)
-        ok = task.pause() if task else False
-        if ok:
-            self._publish(task.snapshot(), event="paused")
-        return ok
+        if task is None:
+            return False
+        # 引擎的 pause() 返回的是「当前状态字符串」而不是布尔。对已完成/已失败/
+        # 已取消的任务，它返回 "completed"/"error"/"canceled" 这类非空串，
+        # 直接当布尔用会把「没暂停成功」报成成功，还广播一条假的 paused 事件。
+        if task.pause() != PAUSED:
+            return False
+        self._publish(task.snapshot(), event="paused")
+        return True
 
     def resume(self, task_id: str) -> bool:
         with self._lock:
             task = self._tasks.get(task_id)
-        if not task:
+        if task is None:
             return False
-        if task.status not in (PAUSED, ERROR):
+        # 只有引擎 start() 真的会接受的状态才放行，否则会出现「返回已恢复、
+        # 任务其实一动不动」的假成功（旧实现在 ERROR 态就是这样）。
+        if task.status not in STARTABLE_STATES:
             return False
-        self._launch(task)
+        # 上一个下载线程可能还在收尾（刚暂停/刚失败的窗口期）。此时直接 start
+        # 会另起一个线程，同一个任务两条线程写同一个文件，进度与分片位图都会乱。
+        thread = getattr(task, "_thread", None)
+        if thread is not None and thread.is_alive():
+            thread.join(3.0)
+            if thread.is_alive():
+                return False
+        started = self._launch(task)
+        started.wait(2.0)          # 闸门排队时不会等到，快照如实反映排队态
         self._publish(task.snapshot(), event="resumed")
         return True
 

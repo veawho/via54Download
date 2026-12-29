@@ -240,10 +240,14 @@ class BittorrentTask:
 
     def start(self, wait: bool = False, timeout: Optional[float] = None):
         with self._lock:
-            if self.status not in (PENDING, PAUSED):
+            if self.status not in (PENDING, PAUSED, ERROR):
                 return self
             self._stop.clear()
             self._pause.clear()
+            # 失败态重启：必须清掉上一轮的收尾信号与报错，否则 wait() 会立刻返回
+            # 旧终态、快照里还挂着早已过期的失败原因。
+            self._finished.clear()
+            self.error = None
             self.status = DOWNLOADING
             self._t0 = self._t0 or time.time()
             self._thread = threading.Thread(target=self._run_guarded,

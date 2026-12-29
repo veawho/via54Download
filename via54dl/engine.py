@@ -41,6 +41,11 @@ ERROR = "error"
 CANCELED = "canceled"
 
 _ACTIVE = (DOWNLOADING, PAUSED)
+# 允许 start() 从这些状态推进到 DOWNLOADING。ERROR 也在内：失败任务若已落盘
+# 控制文件/分片数据，重启后 _load_control() 会接着续传，和「暂停再恢复」同一条路径。
+STARTABLE_STATES = (PENDING, PAUSED, ERROR)
+# 这些 Content-Type 说明拿到的是网页而不是资源本体
+_HTML_CONTENT_TYPES = ("text/html", "application/xhtml+xml")
 
 
 # ---------------- 快照 ----------------
@@ -202,7 +207,8 @@ class DownloadTask:
                  sources: Optional[List[str]] = None,
                  verify_sha256: Optional[str] = None,
                  piece_size: int = config.PIECE_SIZE,
-                 on_progress: Optional[Callable[["TaskSnapshot"], None]] = None):
+                 on_progress: Optional[Callable[["TaskSnapshot"], None]] = None,
+                 reject_html: bool = False):
         self.id = task_id or f"dl_{int(time.time() * 1000)}_{random.randint(1000, 9999)}"
         self.url = url
         self.extra_sources = list(sources or [])
@@ -218,6 +224,9 @@ class DownloadTask:
         self.verify_sha256 = (verify_sha256 or "").lower() or None
         self.piece_size = piece_size
         self.on_progress = on_progress
+        # 浏览器接管（handoff）场景：调用方声称要的是二进制资源，若服务端实际
+        # 返回 HTML，通常是登录页/权限页/防盗链提示，不能当成品落盘。
+        self.reject_html = bool(reject_html)
 
         self.ctl_path = resume_control or (self.out_path + ".via54ctl")
         self.status = PENDING
@@ -283,11 +292,16 @@ class DownloadTask:
 
     def start(self, wait: bool = False, timeout: Optional[float] = None) -> "DownloadTask":
         with self._lock:
-            if self.status not in (PENDING, PAUSED):
+            if self.status not in STARTABLE_STATES:
                 return self
             self._stop.clear()
             self._pause_req.clear()
+            # 从失败态重启：必须清掉上一轮的失败原因与退化标记，否则新一轮探测
+            # 正常也会被旧的 _need_single 拖回单连接，快照里还挂着早已过期的报错。
             self._fatal = None
+            self.error = None
+            self._need_single = False
+            self._abort.clear()
             self.status = DOWNLOADING
             self._t0 = self._t0 or time.time()
             self._t_end = None
@@ -444,6 +458,9 @@ class DownloadTask:
         if self._stop.is_set():
             return
 
+        # 1.5) 声明要二进制资源却拿到 HTML：登录页 / 权限页 / 防盗链提示
+        self._reject_unexpected_html(info)
+
         # 2) 单连接退化路径
         if not info.range_supported or not self.total_size or self.total_size < config.MIN_SPLIT_SIZE:
             self.mode = "single"
@@ -548,6 +565,25 @@ class DownloadTask:
             self._host = urlparse(self.final_url).hostname or ""
         except ValueError:
             self._host = ""
+
+    def _reject_unexpected_html(self, info: ProbeInfo) -> None:
+        """浏览器接管场景的兜底：把「登录页当成品」挡在写盘之前。
+
+        服务端把请求 302 到登录页/验证页时，最终响应依旧是 200 + text/html，
+        引擎会照着下载，最后把几 KB 的登录页写进 .mp4 并标记 completed —— 调用方
+        拿到「已完成」却是个假文件。调用方声明要的是二进制资源时，这里判成失败。
+        Content-Type 缺失时不判定：宁可后续在内容上出问题，也不误杀正常资源。
+        """
+        if not self.reject_html:
+            return
+        ctype = (info.content_type or "").split(";", 1)[0].strip().lower()
+        if ctype not in _HTML_CONTENT_TYPES:
+            return
+        raise DownloadError(
+            f"服务端返回的是网页而不是资源（Content-Type: {ctype}）：通常是登录态失效、"
+            f"需要人机验证或防盗链拦截。已中止，避免把网页正文存成下载文件。"
+            f"最终 URL: {info.url}"
+        )
 
     # ---------------- 单连接 ----------------
     def _run_single(self, proxy: Optional[ProxySpec]) -> None:

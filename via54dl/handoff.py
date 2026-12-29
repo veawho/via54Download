@@ -251,3 +251,23 @@ def extension_manifest_hint(api_base: str, token: Optional[str]) -> dict:
 
 def bulk_summary(reqs: List[HandoffRequest]) -> dict:
     return {"count": len(reqs), "urls": [r.url for r in reqs][:20]}
+
+
+_HTML_EXTS = (".html", ".htm", ".xhtml", ".mht", ".mhtml")
+_HTML_MIMES = ("text/html", "application/xhtml+xml")
+
+
+def should_reject_html(req: HandoffRequest) -> bool:
+    """接管请求是否应当拒绝 HTML 响应。
+
+    浏览器把请求 302 到登录页时最终响应是 200 + text/html，引擎会照下载并按
+    「已完成」交出几 KB 的登录页。扩展上报的 mime 与文件名都表明用户要的是
+    二进制资源时，就该把 HTML 响应判为失败；反过来，用户真的在下载网页
+    （mime 是 text/html、或文件名是 .html/.mht）时不能拦。
+    """
+    mime = (req.mime or "").split(";", 1)[0].strip().lower()
+    if mime in _HTML_MIMES:
+        return False
+    if (req.filename or "").lower().endswith(_HTML_EXTS):
+        return False
+    return True

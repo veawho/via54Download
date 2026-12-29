@@ -119,6 +119,8 @@ class Ed2kTask:
                 return self
             self._stop.clear()
             self._pause.clear()
+            # 失败态重启：清掉上一轮的收尾信号与报错，否则 wait() 会立刻返回旧终态
+            self._finished.clear()
             self.status = DOWNLOADING
             self.error = None
             self._t0 = self._t0 or time.time()
