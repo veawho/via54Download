@@ -1,0 +1,33 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.veawho/via54download",
+  "title": "via54Download",
+  "description": "Multi-connection download engine MCP server: queue, resume, probe, hand off. 9 tools.",
+  "version": "2.4.5",
+  "websiteUrl": "https://github.com/veawho/via54Download",
+  "repository": {
+    "url": "https://github.com/veawho/via54Download",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "via54download",
+      "version": "2.4.5",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "named",
+          "name": "-d",
+          "value": "./downloads"
+        }
+      ]
+    }
+  ]
+}

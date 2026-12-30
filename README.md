@@ -8,6 +8,8 @@ AIGC:
     PropagateID: 6d3ab7e27cafefc034d170a12e50a935_b27affb5f06b11f1aa8b525400dc9a98
     ReservedCode2: R8Avyj+fmabM0Mfl0DOMJBi+QDxLitHMWwBHQHwSXry5gWLDcLCbf19zg0nTkrO1kyQqkUhj14sCXXoF0Zzt6uyNkYzx3BmA2emZDBbTXX0dXJ2mEhbyuArbHQexsresl0zWg0oDjf3OASbqjvL7kMMeGctgHNLuz6+lx4DBdyRweffaIDzejw0zyT8=
 ---
+<!-- mcp-name: io.github.veawho/via54download -->
+
 <!-- via54Lab-brand-header:start -->
 <div align="center">
   <img src="./assets/via54-icon-128.png?v=70" alt="via54Download" width="64" height="64" />
@@ -61,7 +63,7 @@ AIGC:
 **首选：PyPI 安装（v2.4.4 已上线）**
 
 ```bash
-pip install via54download==2.4.4     # 可简写 pip install via54download
+pip install via54download==2.4.5     # 可简写 pip install via54download
 ```
 
 装完即得两个命令：
@@ -82,7 +84,7 @@ uvx --from via54download via54dl mcp -d ./downloads       # 直接跑 MCP 服务
 ```
 
 > 国内默认 PyPI 镜像可能存在同步延迟，若提示找不到 `2.4.4` 这个版本，可加 `--index-url https://pypi.org/simple/` 改用官方源重试：
-> `pip install via54download==2.4.4 --index-url https://pypi.org/simple/`
+> `pip install via54download==2.4.5 --index-url https://pypi.org/simple/`
 
 **备选：源码安装**
 
