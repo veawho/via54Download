@@ -56,12 +56,38 @@ AIGC:
 
 ## 📦 安装与 MCP 客户端配置 / Install & MCP Client Setup
 
-### 1. 安装（当前为源码安装）
+### 1. 安装
 
-`via54download` **尚未发布到 PyPI**（`pyproject.toml` 里 `name = "via54download"`，PyPI 上查无此包），所以当前真实可用的只有下面三种：
+**首选：PyPI 安装（v2.4.4 已上线）**
 
 ```bash
-# A. 源码安装（推荐）：装完即得 via54dl 与 via54dl-gui 两个命令
+pip install via54download==2.4.4     # 可简写 pip install via54download
+```
+
+装完即得两个命令：
+
+| 命令 | 用途 |
+| --- | --- |
+| `via54dl` | 多连接下载引擎 CLI（`download` / `handoff` / `probe` / `serve` / `mcp` / `bench` / `gui` 子命令） |
+| `via54dl-gui` | 桌面 GUI（`gui_scripts` 入口，Windows 下不弹控制台窗口） |
+
+需要 Python 3.9+（`requires-python = ">=3.9"`），零第三方运行时依赖。
+MCP 服务以 stdio 启动：`via54dl mcp -d ./downloads`。
+
+**uv 方式（不装进全局环境）**
+
+```bash
+uvx --from via54download via54dl                          # 直接跑 CLI
+uvx --from via54download via54dl mcp -d ./downloads       # 直接跑 MCP 服务
+```
+
+> 国内默认 PyPI 镜像可能存在同步延迟，若提示找不到 `2.4.4` 这个版本，可加 `--index-url https://pypi.org/simple/` 改用官方源重试：
+> `pip install via54download==2.4.4 --index-url https://pypi.org/simple/`
+
+**备选：源码安装**
+
+```bash
+# A. 源码安装：装完同样得到 via54dl 与 via54dl-gui
 git clone https://github.com/veawho/via54Download.git
 cd via54Download
 pip install .                        # Python 3.9+，零第三方运行时依赖
