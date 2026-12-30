@@ -60,10 +60,10 @@ AIGC:
 
 ### 1. 安装
 
-**首选：PyPI 安装（v2.4.6 已上线）**
+**首选：PyPI 安装（v2.4.7 已上线）**
 
 ```bash
-pip install via54download==2.4.6     # 可简写 pip install via54download
+pip install via54download==2.4.7     # 可简写 pip install via54download
 ```
 
 装完即得两个命令：
@@ -83,8 +83,8 @@ uvx --from via54download via54dl                          # 直接跑 CLI
 uvx --from via54download via54dl mcp -d ./downloads       # 直接跑 MCP 服务
 ```
 
-> 国内默认 PyPI 镜像可能存在同步延迟，若提示找不到 `2.4.6` 这个版本，可加 `--index-url https://pypi.org/simple/` 改用官方源重试：
-> `pip install via54download==2.4.6 --index-url https://pypi.org/simple/`
+> 国内默认 PyPI 镜像可能存在同步延迟，若提示找不到 `2.4.7` 这个版本，可加 `--index-url https://pypi.org/simple/` 改用官方源重试：
+> `pip install via54download==2.4.7 --index-url https://pypi.org/simple/`
 
 **备选：源码安装**
 
@@ -97,9 +97,9 @@ pip install .                        # Python 3.9+，零第三方运行时依赖
 # B. 从 Git 仓库直接安装（不保留仓库目录）
 pip install "git+https://github.com/veawho/via54Download.git"
 
-# C. 不装 Python 包，直接用 Release v2.4.6 的预编译件
-#    via54dl-2.4.6-windows-x86_64.exe / -linux-x86_64 / -macos-arm64 / -macos-x86_64
-#    via54dl-2.4.6.pyz  →  python via54dl-2.4.6.pyz mcp --dir /absolute/Downloads
+# C. 不装 Python 包，直接用 Release v2.4.7 的预编译件
+#    via54dl-2.4.7-windows-x86_64.exe / -linux-x86_64 / -macos-arm64 / -macos-x86_64
+#    via54dl-2.4.7.pyz  →  python via54dl-2.4.7.pyz mcp --dir /absolute/Downloads
 ```
 
 ### 2. Claude Code
@@ -365,13 +365,13 @@ Linux / macOS（默认装到 `~/.local/bin/via54dl`）：
 
 ```bash
 sh scripts/install.sh                       # 自动挑选同目录下的平台二进制或 pyz
-sh scripts/install.sh dist/via54dl-2.4.6-linux-x86_64 ~/.local/bin
+sh scripts/install.sh dist/via54dl-2.4.7-linux-x86_64 ~/.local/bin
 ```
 
 三平台通用的免安装方式（只需 Python）：
 
 ```bash
-pip install dist/via54download-2.4.6-py3-none-any.whl
+pip install dist/via54download-2.4.7-py3-none-any.whl
 via54dl --version
 ```
 

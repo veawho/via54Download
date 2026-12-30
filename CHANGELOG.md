@@ -2,6 +2,16 @@
 
 本项目遵循语义化版本。日期为发布日。
 
+## 2.4.7 — 2026-12-31
+
+### 修复（打包元数据）
+
+- 2.4.6 上传时 `long_description` 未写入 PyPI 元数据，PyPI 项目描述为空。MCP Registry 发布
+  `io.github.veawho/via54download@2.4.6` 时依赖包描述中的 `mcp-name` 声明做 PyPI 所有权校验，
+  因描述为空而校验失败（`registry validation failed for package 0`）。2.4.7 改用标准构建与
+  上传链路，README 随包进入 `description`，声明可见。
+- 浏览器扩展 `browser-extension/manifest.json` 版本随主包同步至 2.4.7。
+
 ## 2.4.6 — 2026-12-30
 
 ### 修复（任务状态机与浏览器接管）

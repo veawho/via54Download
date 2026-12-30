@@ -42,7 +42,7 @@ from .hlsengine import is_hls_source, normalize_hls_filename
 from .manager import TaskManager
 from .netutil import resolve_proxy
 
-API_VERSION = "2.4.6"
+API_VERSION = "2.4.7"
 
 CAPABILITIES = [
     "multi-connection", "range-segments", "resume", "adaptive-concurrency",
