@@ -3,7 +3,7 @@
   "name": "io.github.veawho/via54download",
   "title": "via54Download",
   "description": "Multi-connection download engine MCP server: queue, resume, probe, hand off. 9 tools.",
-  "version": "2.4.5",
+  "version": "2.4.6",
   "websiteUrl": "https://github.com/veawho/via54Download",
   "repository": {
     "url": "https://github.com/veawho/via54Download",
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "via54download",
-      "version": "2.4.5",
+      "version": "2.4.6",
       "transport": {
         "type": "stdio"
       },
