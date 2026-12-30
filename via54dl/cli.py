@@ -1,4 +1,4 @@
-﻿"""命令行入口。
+"""命令行入口。
 
 用法：
   python -m via54dl download <url> [-o 路径] [-x 32] [--wait] [--proxy ...]
@@ -8,6 +8,8 @@
   python -m via54dl bench <url> [--rounds 3]     # 对比单连接 vs 多连接的真实吞吐
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import argparse
 import os
@@ -224,8 +226,8 @@ def cmd_bench(args) -> int:
         try:
             if os.path.exists(tmp_out):
                 os.remove(tmp_out)
-        except OSError:
-            pass
+        except OSError as exc:
+            _dl_logger.debug("ignored: %s", exc)
     if len(results) == 2 and results[0][3] > 0:
         ratio = results[1][3] / results[0][3]
         print(f"\n多连接加速比: {ratio:.2f}x  "
@@ -315,8 +317,8 @@ def _configure_stdio() -> None:
             continue
         try:
             reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
 
 def cmd_gui(args) -> int:

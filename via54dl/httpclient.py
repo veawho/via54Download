@@ -8,6 +8,8 @@
 对外只暴露 Fetcher：负责重定向、探测、区间流式下载。
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import socket
 import ssl
@@ -186,13 +188,13 @@ class HttpSession:
         try:
             if reader is not None:
                 reader.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
         try:
             if sock is not None:
                 sock.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     # --- 请求 ---
     def request(self, method: str, path: str,

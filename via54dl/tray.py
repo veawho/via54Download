@@ -1,6 +1,8 @@
 """Zero-dependency Windows system tray & autostart helpers for via54dl."""
 
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import os
 import sys
@@ -50,8 +52,8 @@ def set_autostart(enabled: bool, command: Optional[str] = None,
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_WRITE) as key:
             winreg.DeleteValue(key, app_name)
-    except FileNotFoundError:
-        pass
+    except FileNotFoundError as exc:
+        _dl_logger.debug("ignored: %s", exc)
     return False
 
 
@@ -259,8 +261,8 @@ class WindowsTrayIcon:
                 self._remove_icon(hwnd)
             try:
                 user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
         self._hwnd = None
@@ -305,15 +307,15 @@ class WindowsTrayIcon:
         nid = self._base_nid(hwnd, 0)
         try:
             shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     def _invoke(self, cb: Optional[Callable[[], None]]) -> None:
         if cb is not None:
             try:
                 cb()
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
     def _show_menu(self, hwnd: int) -> None:
         menu = user32.CreatePopupMenu()
@@ -426,5 +428,5 @@ class WindowsTrayIcon:
         self._hwnd = None
         try:
             user32.UnregisterClassW(class_name, hinst)
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)

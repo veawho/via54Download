@@ -13,6 +13,8 @@
    关闭再打开仍能看到上次的任务记录，已完成/中断的任务可右键重新下载（走断点续传）。
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import json
 import os
@@ -179,8 +181,8 @@ def config_dir() -> str:
     path = os.path.join(base, "via54dl")
     try:
         os.makedirs(path, exist_ok=True)
-    except OSError:
-        pass
+    except OSError as exc:
+        _dl_logger.debug("ignored: %s", exc)
     return path
 
 
@@ -262,8 +264,8 @@ class GuiSettings:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(self.data, fh, ensure_ascii=False, indent=2)
             os.replace(tmp, self.path)
-        except OSError:
-            pass
+        except OSError as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     def _normalize(self) -> None:
         d = self.data
@@ -349,8 +351,8 @@ class HistoryStore:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({"tasks": self.records}, fh, ensure_ascii=False, indent=2)
             os.replace(tmp, self.path)
-        except OSError:
-            pass
+        except OSError as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     def upsert(self, record: Dict[str, Any]) -> None:
         task_id = record.get("id")
@@ -482,8 +484,8 @@ def _open_path(path: str) -> None:
             subprocess.Popen(["open", path])
         else:
             subprocess.Popen(["xdg-open", path])
-    except Exception:
-        pass
+    except Exception as exc:
+        _dl_logger.debug("ignored: %s", exc)
 
 
 def _reveal_path(path: str) -> None:
@@ -500,8 +502,8 @@ def _reveal_path(path: str) -> None:
         else:
             target = path if os.path.isdir(path) else os.path.dirname(path)
             subprocess.Popen(["xdg-open", target])
-    except Exception:
-        pass
+    except Exception as exc:
+        _dl_logger.debug("ignored: %s", exc)
 
 
 # --------------------------------------------------------------------------
@@ -598,8 +600,8 @@ class AddDownloadDialog(_TkToplevel):
             x = master.winfo_rootx() + max(0, (master.winfo_width() - width) // 2)
             y = master.winfo_rooty() + max(0, (master.winfo_height() - height) // 3)
             self.geometry("%dx%d+%d+%d" % (width, height, x, y))
-        except tk.TclError:
-            pass
+        except tk.TclError as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     def _browse_dir(self) -> None:
         initial = self.dir_var.get().strip() or self.settings.download_dir
@@ -720,8 +722,8 @@ class SettingsDialog(_TkToplevel):
             x = master.winfo_rootx() + max(0, (master.winfo_width() - width) // 2)
             y = master.winfo_rooty() + 120
             self.geometry("%dx%d+%d+%d" % (width, self.winfo_reqheight(), x, y))
-        except tk.TclError:
-            pass
+        except tk.TclError as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     def _browse_dir(self) -> None:
         chosen = filedialog.askdirectory(title="选择默认下载目录",
@@ -817,15 +819,15 @@ class DownloadApp(_TkRoot):
                 if _ic and os.path.isfile(_ic):
                     self.iconbitmap(default=_ic)
                     break
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
         self.geometry(self.settings.data.get("window_geometry") or "1180x720")
         self.minsize(900, 520)
         if self._start_hidden:
             try:
                 self.withdraw()
-            except tk.TclError:
-                pass
+            except tk.TclError as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
         self._setup_fonts()
         self._build_menu()
@@ -839,8 +841,8 @@ class DownloadApp(_TkRoot):
         if self._start_hidden and not tray_ok:
             try:
                 self.deiconify()
-            except tk.TclError:
-                pass
+            except tk.TclError as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
         self._refresh_job = self.after(REFRESH_MS, self._refresh)
         self._queue_job = self.after(UI_QUEUE_MS, self._drain_ui_queue)
@@ -872,8 +874,8 @@ class DownloadApp(_TkRoot):
         self.font_mono = (mono, 9)
         try:
             self.option_add("*Font", self.font_normal)
-        except tk.TclError:
-            pass
+        except tk.TclError as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
         style = ttk.Style(self)
         for theme in ("clam", "vista", "winnative", "default"):
@@ -893,8 +895,8 @@ class DownloadApp(_TkRoot):
         p = self.palette
         try:
             self.configure(background=p["bg"])
-        except tk.TclError:
-            pass
+        except tk.TclError as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
         style = self.style
         style.configure(
@@ -1015,8 +1017,8 @@ class DownloadApp(_TkRoot):
             for state, color in p["status"].items():
                 try:
                     self.tree.tag_configure(state, foreground=color)
-                except tk.TclError:
-                    pass
+                except tk.TclError as exc:
+                    _dl_logger.debug("ignored: %s", exc)
 
     def toggle_theme(self) -> None:
         """在 via54Lab OS 浅色 / 深色主题之间切换并持久化。"""
@@ -1064,8 +1066,8 @@ class DownloadApp(_TkRoot):
 
         try:
             self.config(menu=menubar)
-        except tk.TclError:
-            pass
+        except tk.TclError as exc:
+            _dl_logger.debug("ignored: %s", exc)
         self.bind_all("<Control-n>", lambda _e: self.new_download())
         self.bind_all("<Control-v>", lambda _e: self.add_from_clipboard())
         self.bind("<Delete>", lambda _e: self.remove_selected())
@@ -1266,15 +1268,15 @@ class DownloadApp(_TkRoot):
             if iid not in incoming:
                 try:
                     self.tree.delete(iid)
-                except tk.TclError:
-                    pass
+                except tk.TclError as exc:
+                    _dl_logger.debug("ignored: %s", exc)
                 self._rendered.discard(iid)
         keep = [iid for iid in selection if iid in incoming]
         if keep and set(self.tree.selection()) != set(keep):
             try:
                 self.tree.selection_set(keep)
-            except tk.TclError:
-                pass
+            except tk.TclError as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
     def _update_summary(self) -> None:
         stats: Dict[str, Any] = {}
@@ -1352,8 +1354,8 @@ class DownloadApp(_TkRoot):
             return
         try:
             button.state(["!disabled"] if enabled else ["disabled"])
-        except tk.TclError:
-            pass
+        except tk.TclError as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     def _selected_rows(self) -> List[Dict[str, Any]]:
         if not self._rows:
@@ -1418,8 +1420,8 @@ class DownloadApp(_TkRoot):
                 winsound.MessageBeep()
             else:
                 self.bell()
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     def _check_clipboard(self) -> None:
         if not self.settings.data.get("watch_clipboard", True):
@@ -1454,10 +1456,10 @@ class DownloadApp(_TkRoot):
                         self.after(50, self.new_download)
                 elif kind == "quit_app":
                     self._quit_app()
-        except queue.Empty:
-            pass
-        except Exception:
-            pass
+        except queue.Empty as exc:
+            _dl_logger.debug("ignored: %s", exc)
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
         if not self._closing:
             self._queue_job = self.after(UI_QUEUE_MS, self._drain_ui_queue)
 
@@ -1469,8 +1471,8 @@ class DownloadApp(_TkRoot):
             self._update_summary()
             self._update_detail()
             self._update_actions()
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     # ---------------- 交互动作 ----------------
     def new_download(self) -> None:
@@ -1503,8 +1505,8 @@ class DownloadApp(_TkRoot):
         self.settings.save()
         try:
             self.manager.default_dir = directory
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
         self.status_var.set("正在添加 %d 个任务…" % len(spec["links"]))
         threading.Thread(target=self._submit_worker, args=(spec,), daemon=True).start()
 
@@ -1537,8 +1539,8 @@ class DownloadApp(_TkRoot):
             try:
                 if self.manager.pause(task.id):
                     done += 1
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
         self.status_var.set("已暂停 %d 个任务" % done if done else "没有正在进行的任务")
         self._refresh_now()
 
@@ -1551,8 +1553,8 @@ class DownloadApp(_TkRoot):
             try:
                 if self.manager.resume(task.id):
                     done += 1
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
         self.status_var.set("已继续 %d 个任务" % done if done else "没有可继续的任务")
         self._refresh_now()
 
@@ -1566,8 +1568,8 @@ class DownloadApp(_TkRoot):
             try:
                 if self.manager.pause(row["task_id"]):
                     done += 1
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
         self.status_var.set("已暂停 %d 个任务" % done if done else "所选任务当前不可暂停（排队中的任务会自动等待）")
         self._refresh_now()
 
@@ -1581,8 +1583,8 @@ class DownloadApp(_TkRoot):
             try:
                 if self.manager.resume(row["task_id"]):
                     done += 1
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
         self.status_var.set("已继续 %d 个任务" % done if done else "所选任务当前不可继续")
         self._refresh_now()
 
@@ -1639,8 +1641,8 @@ class DownloadApp(_TkRoot):
                         self.manager.remove(task_id)
                     else:
                         self.history.remove(task_id)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _dl_logger.debug("ignored: %s", exc)
                 self._status_cache.pop(task_id, None)
             self._ui_queue.put(("submitted", "已移除 %d 个任务" % len(targets)))
 
@@ -1654,8 +1656,8 @@ class DownloadApp(_TkRoot):
         for row in finished:
             try:
                 self.manager.remove(row["task_id"])
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
             self._status_cache.pop(row["task_id"], None)
         self.history.clear(keep=keep)
         self._refresh_now()
@@ -1702,8 +1704,8 @@ class DownloadApp(_TkRoot):
         directory = self.settings.download_dir
         try:
             os.makedirs(directory, exist_ok=True)
-        except OSError:
-            pass
+        except OSError as exc:
+            _dl_logger.debug("ignored: %s", exc)
         _open_path(directory)
 
     def open_settings(self) -> None:
@@ -1719,13 +1721,13 @@ class DownloadApp(_TkRoot):
             setter = getattr(self.manager, "set_max_concurrent", None)
             if callable(setter):
                 setter(self.settings.max_concurrent)
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
         if os.name == "nt" and os.environ.get("VIA54_DISABLE_TRAY") != "1":
             try:
                 set_autostart(bool(self.settings.data.get("auto_start", False)))
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
         self._stop_api_server()
         self._start_api_server()
         self.status_var.set("设置已保存 · 默认保存到 %s" % shorten(self.settings.download_dir, 60))
@@ -1758,8 +1760,8 @@ class DownloadApp(_TkRoot):
             self._api_server = None
             try:
                 self.status_var.set("HTTP 接口启动失败(:%d)：%s" % (port, exc))
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
     def _stop_api_server(self) -> None:
         srv = self._api_server
@@ -1767,8 +1769,8 @@ class DownloadApp(_TkRoot):
         if srv is not None:
             try:
                 srv.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
     def _start_tray(self) -> bool:
         if self._tray is not None:
@@ -1793,18 +1795,18 @@ class DownloadApp(_TkRoot):
         if not self._tray_active() and not self._start_tray():
             try:
                 self.iconify()
-            except tk.TclError:
-                pass
+            except tk.TclError as exc:
+                _dl_logger.debug("ignored: %s", exc)
             return
         try:
             self.settings.data["window_geometry"] = self.geometry()
             self.settings.save()
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
         try:
             self.withdraw()
-        except tk.TclError:
-            pass
+        except tk.TclError as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     def _restore_from_tray(self) -> None:
         try:
@@ -1814,8 +1816,8 @@ class DownloadApp(_TkRoot):
             self.focus_force()
             self.attributes("-topmost", True)
             self.after(120, lambda: self.attributes("-topmost", False))
-        except tk.TclError:
-            pass
+        except tk.TclError as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     def _quit_app(self) -> None:
         self._on_close(force=True)
@@ -1879,24 +1881,24 @@ class DownloadApp(_TkRoot):
             if job:
                 try:
                     self.after_cancel(job)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _dl_logger.debug("ignored: %s", exc)
         try:
             self.settings.data["window_geometry"] = self.geometry()
             self.settings.save()
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
         if self._tray is not None:
             try:
                 self._tray.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
             self._tray = None
         self._stop_api_server()
         try:
             super().destroy()
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     def _on_close(self, force: bool = False) -> None:
         if self._closing:
@@ -1917,14 +1919,14 @@ class DownloadApp(_TkRoot):
         try:
             self.settings.data["window_geometry"] = self.geometry()
             self.settings.save()
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
         for job in (self._refresh_job, self._queue_job):
             if job:
                 try:
                     self.after_cancel(job)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _dl_logger.debug("ignored: %s", exc)
         self.status_var.set("正在停止下载任务…")
         self._shutdown_done.clear()
         threading.Thread(target=self._shutdown_worker, daemon=True).start()
@@ -1936,8 +1938,8 @@ class DownloadApp(_TkRoot):
                 if task.get("status") in (PENDING, DOWNLOADING, PAUSED):
                     try:
                         self.manager.cancel(str(task["id"]))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        _dl_logger.debug("ignored: %s", exc)
         finally:
             self._shutdown_done.set()
 
@@ -1945,8 +1947,8 @@ class DownloadApp(_TkRoot):
         if self._shutdown_done.is_set():
             try:
                 self.destroy()
-            except tk.TclError:
-                pass
+            except tk.TclError as exc:
+                _dl_logger.debug("ignored: %s", exc)
             return
         self.after(80, self._poll_shutdown)
 
@@ -1971,8 +1973,8 @@ def _enable_dpi_awareness(root: Optional[tk.Tk] = None) -> None:
                 dpi = 96
             if dpi and dpi > 0:
                 root.tk.call("tk", "scaling", dpi / 72.0)
-    except Exception:
-        pass
+    except Exception as exc:
+        _dl_logger.debug("ignored: %s", exc)
 
 
 def _notify_running_instance(host: str, port: int, token: str,
@@ -2002,8 +2004,8 @@ def _notify_running_instance(host: str, port: int, token: str,
                                          headers=post_headers, method="POST")
             with opener.open(req, timeout=1.5):
                 pass
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     if show_ui:
         try:
@@ -2014,8 +2016,8 @@ def _notify_running_instance(host: str, port: int, token: str,
                                          headers=post_headers, method="POST")
             with opener.open(req, timeout=1.5):
                 pass
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
     return True
 
 
@@ -2045,8 +2047,8 @@ def main(argv: Optional[List[str]] = None, default_dir: Optional[str] = None) ->
             os.makedirs(directory, exist_ok=True)
             settings.data["download_dir"] = directory
             settings.save()
-        except OSError:
-            pass
+        except OSError as exc:
+            _dl_logger.debug("ignored: %s", exc)
     start_hidden = (
         "--background" in flags
         or "--minimized" in flags
@@ -2066,8 +2068,8 @@ def main(argv: Optional[List[str]] = None, default_dir: Optional[str] = None) ->
     _enable_dpi_awareness(app)
     try:
         app.mainloop()
-    except KeyboardInterrupt:
-        pass
+    except KeyboardInterrupt as exc:
+        _dl_logger.debug("ignored: %s", exc)
     return 0
 
 

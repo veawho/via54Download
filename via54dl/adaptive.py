@@ -1,4 +1,4 @@
-﻿"""自适应并发控制（AIMD + 增益验证）与主机连接数学习。
+"""自适应并发控制（AIMD + 增益验证）与主机连接数学习。
 
 为什么不是"连接越多越快"：
 - aria2 官方实测：50MB 文件 1→16 连接线性提速，但 16 连接已触及链路天花板；
@@ -11,6 +11,8 @@
 按 host 持久化学习到的安全上限。
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import json
 import os
@@ -60,8 +62,8 @@ class HostLimitStore:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(self._data, fh, ensure_ascii=False, indent=1)
             os.replace(tmp, self._path)
-        except OSError:
-            pass
+        except OSError as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     def ceiling(self, host: str, wanted: int) -> int:
         """任务开始时的并发上限 = min(用户要求, 该 host 学到的 safe_cap)。"""

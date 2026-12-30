@@ -8,6 +8,8 @@ aria2 官方实测中，1 个源 12.2s 的 50MB 文件改为 2 个源后降到 6
 3. 按成功率与实测速度加权调度，失败源进入冷却，自动回落主源。
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import threading
 import time
@@ -132,8 +134,8 @@ class SourcePool:
             if fetcher is not None:
                 try:
                     fetcher.close()
-                except OSError:
-                    pass
+                except OSError as exc:
+                    _dl_logger.debug("ignored: %s", exc)
 
     # ---------------- 调度 ----------------
     def usable(self) -> List[Source]:

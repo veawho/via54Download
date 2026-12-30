@@ -1,8 +1,10 @@
-﻿"""任务管理器：多任务排队、并发控制、统一查询入口。
+"""任务管理器：多任务排队、并发控制、统一查询入口。
 
 agent 侧只需要面对这一个对象（或其 HTTP / MCP 封装）。
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import os
 import queue
@@ -91,8 +93,8 @@ class TaskManager:
         self.default_dir = os.path.abspath(default_dir or os.getcwd())
         try:
             os.makedirs(self.default_dir, exist_ok=True)
-        except OSError:
-            pass
+        except OSError as exc:
+            _dl_logger.debug("ignored: %s", exc)
         self.max_concurrent = max(1, int(max_concurrent))
         self.default_connections = default_connections
         self._tasks: Dict[str, DownloadTask] = {}
@@ -126,8 +128,8 @@ class TaskManager:
                 try:
                     q.get_nowait()
                     q.put_nowait(payload)
-                except (queue.Empty, queue.Full):
-                    pass
+                except (queue.Empty, queue.Full) as exc:
+                    _dl_logger.debug("ignored: %s", exc)
 
     def _on_task_progress(self, snap: TaskSnapshot) -> None:
         self._publish(snap)
@@ -169,8 +171,8 @@ class TaskManager:
                 out_dir = os.path.dirname(os.path.abspath(out_dir)) or self.default_dir
             try:
                 os.makedirs(out_dir, exist_ok=True)
-            except OSError:
-                pass
+            except OSError as exc:
+                _dl_logger.debug("ignored: %s", exc)
             task = Ed2kTask(
                 source=url,
                 out_dir=out_dir,
@@ -192,8 +194,8 @@ class TaskManager:
                 out_dir = os.path.dirname(os.path.abspath(out_dir)) or self.default_dir
             try:
                 os.makedirs(out_dir, exist_ok=True)
-            except OSError:
-                pass
+            except OSError as exc:
+                _dl_logger.debug("ignored: %s", exc)
             task = BittorrentTask(
                 source=url,
                 out_dir=out_dir,
@@ -224,8 +226,8 @@ class TaskManager:
                 )
             try:
                 os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-            except OSError:
-                pass
+            except OSError as exc:
+                _dl_logger.debug("ignored: %s", exc)
             task = HlsTask(
                 url=url,
                 out_path=out_path,
@@ -245,8 +247,8 @@ class TaskManager:
                 out_path = os.path.join(out_path, suggest_filename(url))
             try:
                 os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-            except OSError:
-                pass
+            except OSError as exc:
+                _dl_logger.debug("ignored: %s", exc)
             task = DownloadTask(
                 url=url,
                 out_path=out_path,

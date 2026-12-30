@@ -14,6 +14,8 @@ cancel / snapshot / set_progress_callback），因此 TaskManager、REST、MCP�
 - 不做上传/排队应答，纯下载侧；不实现 UDP 源交换与 Kad。
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import json
 import os
@@ -181,8 +183,8 @@ class Ed2kTask:
         if writer is not None:
             try:
                 writer.sync()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as exc:
+                _dl_logger.debug("ignored: %s", exc)
             writer.close()
 
     # ---------------- 主流程 ----------------
@@ -295,8 +297,8 @@ class Ed2kTask:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(payload, fh)
             os.replace(tmp, path)
-        except OSError:
-            pass
+        except OSError as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     # ---------------- 取源 ----------------
     def _collect_peers(self) -> None:

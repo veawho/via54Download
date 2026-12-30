@@ -7,6 +7,8 @@
 - 校验以 piece 为单位 SHA1，失败即作废该 piece 交回队列，避免坏块入库。
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import hashlib
 import os
@@ -106,16 +108,16 @@ class _Storage:
             for entry in self.files:
                 try:
                     entry["fh"].flush()
-                except OSError:
-                    pass
+                except OSError as exc:
+                    _dl_logger.debug("ignored: %s", exc)
 
     def close(self) -> None:
         with self._lock:
             for entry in self.files:
                 try:
                     entry["fh"].close()
-                except OSError:
-                    pass
+                except OSError as exc:
+                    _dl_logger.debug("ignored: %s", exc)
 
 
 class _RateLimiter:
@@ -895,8 +897,8 @@ class BittorrentTask:
             return
         try:
             conn.send_pex(batch)
-        except (PeerError, OSError):
-            pass
+        except (PeerError, OSError) as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     def _seed_loop(self) -> None:
         """下载完成后的做种阶段：维持 worker 与上传应答，直到 seed_time 到期或被停止。
@@ -981,8 +983,8 @@ class BittorrentTask:
             return
         try:
             storage.flush()
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            _dl_logger.debug("ignored: %s", exc)
         storage.close()
         self._storage = None
 

@@ -14,6 +14,8 @@ eD2K 哈希规则（eMule/eDonkey 一致性要求，必须逐字节对齐）：
 - ed2k://|server|<IP>|<端口>|/
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import os
 from dataclasses import dataclass, field
@@ -197,8 +199,8 @@ def _parse_endpoint(token: str) -> Optional[Tuple[str, int]]:
 def _sanitize_name(name: str) -> str:
     try:
         name = unquote(name, errors="replace")
-    except (TypeError, ValueError):
-        pass
+    except (TypeError, ValueError) as exc:
+        _dl_logger.debug("ignored: %s", exc)
     bad = '<>:"/\\|?*'
     out = "".join(ch for ch in name if ch not in bad and ord(ch) >= 32).strip(". ")
     return (out or "ed2k_download.bin")[:180]

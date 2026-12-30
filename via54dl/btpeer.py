@@ -5,6 +5,8 @@
 每连接一个线程，请求采用「块级流水线」：同时挂 N 个 16 KB 块请求，收到即补位。
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import errno
 import socket
@@ -90,8 +92,8 @@ class PeerConnection:
                 try:
                     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF,
                                     config.SOCKET_RCVBUF)
-                except OSError:
-                    pass
+                except OSError as exc:
+                    _dl_logger.debug("ignored: %s", exc)
                 sock.connect(addr)
                 self.sock = sock
                 break
@@ -99,8 +101,8 @@ class PeerConnection:
                 last_exc = exc
                 try:
                     sock.close()
-                except OSError:
-                    pass
+                except OSError as exc:
+                    _dl_logger.debug("ignored: %s", exc)
         if self.sock is None:
             raise PeerError(f"连接 {self.ip}:{self.port} 失败：{last_exc}")
         self._handshake()
@@ -342,6 +344,6 @@ class PeerConnection:
         if self.sock is not None:
             try:
                 self.sock.close()
-            except OSError:
-                pass
+            except OSError as exc:
+                _dl_logger.debug("ignored: %s", exc)
             self.sock = None

@@ -10,6 +10,8 @@
    与 ``TaskSnapshot`` 契约，接入 GUI / REST / SSE / 扩展无感知差异。
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import os
 import queue
@@ -487,8 +489,8 @@ class HlsTask:
         if cb is not None:
             try:
                 cb(self.snapshot())
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
     def _close_fetchers(self) -> None:
         with self._lock:
@@ -497,8 +499,8 @@ class HlsTask:
         for f in fs:
             try:
                 f.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
     def _fetch_bytes(
         self, url: str, byterange: Optional[Tuple[int, int]] = None
@@ -528,8 +530,8 @@ class HlsTask:
                     self._fetchers.remove(fetcher)
             try:
                 fetcher.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
     def _resolve_media_playlist(self) -> HlsPlaylist:
         cur_url = self.url
@@ -758,8 +760,8 @@ class HlsTask:
                     os.replace(remux_tmp, self.out_path)
                     remove_with_retry(concat_tmp, attempts=5, delay=0.05)
                     return
-            except Exception:
-                pass
+            except Exception as exc:
+                _dl_logger.debug("ignored: %s", exc)
             remove_with_retry(remux_tmp, attempts=5, delay=0.05)
 
         os.replace(concat_tmp, self.out_path)

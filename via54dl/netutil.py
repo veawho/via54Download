@@ -5,6 +5,8 @@ Windows 上大量用户依赖 Clash / v2ray 等本地代理，若下载器不识
 参数 > 环境变量 > 系统注册表。
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import os
 import socket
@@ -189,8 +191,8 @@ def _should_bypass_proxy(host: str, use_system: bool = True) -> bool:
         ip = ipaddress.ip_address(h)
         if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_unspecified:
             return True
-    except ValueError:
-        pass
+    except ValueError as exc:
+        _dl_logger.debug("ignored: %s", exc)
 
     env_no_proxy = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
     if env_no_proxy:
@@ -251,8 +253,8 @@ def ssl_context() -> ssl.SSLContext:
         ctx.verify_mode = ssl.CERT_REQUIRED
         try:  # TLS 1.3 会话复用，降低握手开销
             ctx.options |= ssl.OP_NO_COMPRESSION
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
         _SSL_CTX = ctx
     return _SSL_CTX
 
@@ -261,12 +263,12 @@ def tune_socket(sock: socket.socket) -> None:
     """按大带宽链路调优 socket。"""
     try:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    except OSError:
-        pass
+    except OSError as exc:
+        _dl_logger.debug("ignored: %s", exc)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
-    except OSError:
-        pass
+    except OSError as exc:
+        _dl_logger.debug("ignored: %s", exc)
 
 
 def open_tcp(host: str, port: int, timeout: float,

@@ -13,6 +13,8 @@
 帧编解码、状态机、分块调度与校验逻辑。
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import os
 import select
@@ -263,8 +265,8 @@ class ServerClient:
         if sock is not None:
             try:
                 sock.close()
-            except OSError:
-                pass
+            except OSError as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
 
 # ---------------- 客户端对客户端 ----------------
@@ -358,8 +360,8 @@ class PeerConnection:
         if sock is not None:
             try:
                 sock.close()
-            except OSError:
-                pass
+            except OSError as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
 
 def _now() -> float:

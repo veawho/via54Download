@@ -1,4 +1,4 @@
-﻿"""HTTP 控制面：让任何 agent / 脚本 / 语言都能通过 REST 驱动下载器。
+"""HTTP 控制面：让任何 agent / 脚本 / 语言都能通过 REST 驱动下载器。
 
 零第三方依赖（http.server + json），默认只监听 127.0.0.1。
 
@@ -21,6 +21,8 @@
 带 CORS 头，浏览器扩展 / 本地网页可直接调用。
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import json
 import os
@@ -229,8 +231,8 @@ def _unique_out_path(directory: str, filename: str,
                 p = t.get("out_path")
                 if p:
                     active_paths.add(os.path.normcase(os.path.abspath(str(p))))
-        except Exception:
-            pass
+        except Exception as exc:
+            _dl_logger.debug("ignored: %s", exc)
     stem, ext = os.path.splitext(safe_name)
     for idx in range(0, 10000):
         name = safe_name if idx == 0 else f"{stem} ({idx}){ext}"
@@ -270,8 +272,8 @@ def _make_handler(
             self.end_headers()
             try:
                 self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+            except (BrokenPipeError, ConnectionResetError) as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
         def _ok(self, data: Any = None) -> None:
             self._send(200, {"ok": True, "data": data})
@@ -445,8 +447,8 @@ def _make_handler(
                     kb = float(cfg.get("rate_limit_kb") or 0)
                     if kb > 0:
                         rate = kb * 1024.0
-                except (TypeError, ValueError):
-                    pass
+                except (TypeError, ValueError) as exc:
+                    _dl_logger.debug("ignored: %s", exc)
             try:
                 snap = manager.submit(
                     req.url,
@@ -467,8 +469,8 @@ def _make_handler(
             if callable(on_handoff):
                 try:
                     on_handoff(data)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _dl_logger.debug("ignored: %s", exc)
             return self._ok(data)
 
         # ---- SSE 进度流 ----

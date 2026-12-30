@@ -1,4 +1,4 @@
-﻿"""via54Download 下载引擎。
+"""via54Download 下载引擎。
 
 相对 via54dl 原型（v1）的实质升级：
 1. 固定连接数 → AIMD 自适应并发（小步起步、增益验证、饱和回退、429 乘性退避）；
@@ -11,6 +11,8 @@
 对外契约保持与 v1 一致（manager / api_server / mcp_server / cli 无需改动即可用）。
 """
 from __future__ import annotations
+import logging as _dl_logging
+_dl_logger = _dl_logging.getLogger(__name__)
 
 import hashlib
 import json
@@ -144,8 +146,8 @@ class _FileWriter:
             try:
                 if self._fh.seek(0, os.SEEK_END) < total:
                     self._fh.truncate(total)
-            except OSError:
-                pass
+            except OSError as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
     def write_at(self, offset: int, data: bytes) -> bool:
         with self._lock:
@@ -161,8 +163,8 @@ class _FileWriter:
                 return
             try:
                 self._fh.flush()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
     def truncate(self, size: int) -> None:
         with self._lock:
@@ -170,8 +172,8 @@ class _FileWriter:
                 return
             try:
                 self._fh.truncate(size)
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
     def close(self) -> None:
         with self._lock:
@@ -181,8 +183,8 @@ class _FileWriter:
             try:
                 self._fh.flush()
                 self._fh.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
     def __del__(self) -> None:  # pragma: no cover - 兜底释放
         try:
@@ -285,8 +287,8 @@ class DownloadTask:
             return
         try:
             writer.sync()
-        except (OSError, ValueError, AttributeError):
-            pass
+        except (OSError, ValueError, AttributeError) as exc:
+            _dl_logger.debug("ignored: %s", exc)
         writer.close()
         self._writer = None
 
@@ -547,8 +549,8 @@ class DownloadTask:
             try:
                 if os.path.exists(self.ctl_path):
                     os.remove(self.ctl_path)
-            except OSError:
-                pass
+            except OSError as exc:
+                _dl_logger.debug("ignored: %s", exc)
             self.mode = "single"
             self.range_supported = False
             self._run_single(proxy)
@@ -753,8 +755,8 @@ class DownloadTask:
         assert self._pieces is not None
         try:
             self._writer.sync()  # type: ignore[union-attr]
-        except (AttributeError, OSError, ValueError):
-            pass
+        except (AttributeError, OSError, ValueError) as exc:
+            _dl_logger.debug("ignored: %s", exc)
         self._pieces.abort_prefix(start, start + written, end)
         self.downloaded = self._pieces.progress_bytes()
 
@@ -784,8 +786,8 @@ class DownloadTask:
         for f in fetchers:
             try:
                 f.close()
-            except OSError:
-                pass
+            except OSError as exc:
+                _dl_logger.debug("ignored: %s", exc)
 
     # ---------------- supervisor ----------------
     def _supervise(self) -> None:
@@ -858,8 +860,8 @@ class DownloadTask:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(payload, fh, ensure_ascii=False)
             os.replace(tmp, self.ctl_path)
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            _dl_logger.debug("ignored: %s", exc)
 
     def _load_control(self) -> bool:
         """返回是否成功复用控制文件。"""
@@ -889,8 +891,8 @@ class DownloadTask:
             try:
                 self._writer.sync()
                 self._writer.truncate(self.total_size or size_hint or 0)
-            except (OSError, AttributeError):
-                pass
+            except (OSError, AttributeError) as exc:
+                _dl_logger.debug("ignored: %s", exc)
             self._writer.close()
             self._writer = None
         self._close_fetchers()
@@ -904,8 +906,8 @@ class DownloadTask:
         try:
             if os.path.exists(self.ctl_path):
                 os.remove(self.ctl_path)
-        except OSError:
-            pass
+        except OSError as exc:
+            _dl_logger.debug("ignored: %s", exc)
         with self._lock:
             self.status = COMPLETED
         if self.on_progress is not None:
