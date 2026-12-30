@@ -25,18 +25,33 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "download",
         "title": "下载资源到本地",
         "description": (
-            "Queue a multi-connection segmented download and return immediately with a task id and an initial "
-            "status snapshot (state, progress, speed, connections, save path). "
-            "Accepts HTTP/HTTPS URLs with range support, .torrent files, magnet links, eD2K sources and HLS "
-            "manifests, and resumes from an existing piece bitmap when one is present. "
-            "Non-blocking by default: only wait=true polls until the terminal state or timeout, and a timeout "
-            "does not cancel the task. "
-            "Prefer handoff_download when the resource needs browser cookies, and probe_url only when size or "
-            "range support must be known before choosing a destination.\n"
-            "中文：把多连接分段下载加入队列，立即返回任务 id 与初始状态快照（状态、进度、速度、连接数、保存路径）。"
-            "支持带 Range 的 HTTP/HTTPS 地址、.torrent 文件、magnet 磁力链、eD2K 源与 HLS 清单，存在分片位图时可断点续传。"
-            "默认非阻塞；仅 wait=true 时轮询至终态或超时，且超时不会取消任务。"
-            "资源需要浏览器 Cookie 时请改用 handoff_download；仅在落盘前必须知道大小或 Range 支持时才先用 probe_url。"
+            "Queue a multi-connection segmented download and return at once with a task id and the first status "
+            "snapshot. Accepts HTTP/HTTPS with range support, .torrent files, magnet links, eD2K sources and HLS "
+            "manifests, and continues from an existing piece bitmap when one is present.\n"
+            "Return contract: plain text, not JSON - a header line with the task id, the status token and "
+            "downloaded/total, then a speed and connection line with a range-support flag, then the absolute save "
+            "path, plus an error line only when the task failed. Status is one of pending, downloading, paused, "
+            "completed, error or canceled, speed is humanised as KB/s or MB/s, so parse the status token rather than "
+            "the wording.\n"
+            "Parameter interaction: connections is how many byte ranges are fetched in parallel, rate_limit caps the "
+            "aggregate bytes per second, and adaptive lets the engine raise or lower the live connection count inside "
+            "1..max - the connection figure in the snapshot is the effective count, not necessarily what you asked "
+            "for. A cap far below what the requested connections could deliver only wastes sockets, so lower "
+            "connections when you throttle, and keep adaptive on for servers of unknown quality.\n"
+            "Async semantics: non-blocking unless wait=true, which polls until a terminal state or the timeout; "
+            "timeout decides when to stop waiting and never cancels the task, so a timed-out call leaves the download "
+            "running. Tasks above the concurrency limit sit in pending until a slot frees, so a pending snapshot is "
+            "normal. Follow progress with get_download, or download_stats for aggregate speed.\n"
+            "Failure modes: an unsupported scheme fails before any task exists; a 401/403 or an HTML login page "
+            "produces a task that ends in error with the reason in its error field instead of a fake completed file; "
+            "an unwritable destination directory surfaces as an error on the task as well.\n"
+            "Routing: handoff_download for resources behind a login, probe_url only when size or range support "
+            "decides the destination, pause_download to keep a resumable task, cancel_download to abandon it "
+            "(delete_file reclaims disk).\n"
+            "中文：入队多连接分段下载，立即返回任务 id 与状态快照。\n"
+            "返回值是纯文本（状态、进度、速度、连接数、保存路径、错误），状态取 pending/downloading/paused/completed/error/canceled。connections "
+            "为并行分段数，rate_limit 限制总速率，adaptive 会在 1..max 内自动增减有效连接；低速限速时不必给高并发。默认非阻塞，wait=true "
+            "才轮询至终态或超时，超时不取消任务；超出并发上限的任务先排队为 pending。"
         ),
         "annotations": {
             "readOnlyHint": False,
@@ -151,16 +166,26 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "probe_url",
         "title": "探测 URL 是否可分段下载",
         "description": (
-            "Inspect a remote resource without downloading it: total size, whether range requests are supported, "
-            "Content-Type and a suggested connection count. "
-            "Read-only: creates no task and writes nothing to disk. It sends a GET with Range: bytes=0-0, not a HEAD "
-            "request, so a server that mishandles range may still answer. "
-            "Only public HTTP/HTTPS endpoints are supported; no Cookie or custom headers, and no torrent, magnet or "
-            "eD2K source. Use it when the size or range support decides where or whether to download.\n"
-            "中文：只探测不下载，返回资源总大小、是否支持 Range 分段、Content-Type 与建议连接数。"
-            "纯只读，不建任务、不写磁盘。实现为带 Range: bytes=0-0 的 GET 请求而非 HEAD，对 Range 处理异常的服务器仍可能返回结果。"
-            "仅支持公开 HTTP/HTTPS 地址，不能带 Cookie 或自定义请求头，也不支持 torrent、magnet、eD2K 源。"
-            "适用于需要先确认大小或是否可分段、再决定存到哪或下不下的场景。"
+            "Inspect a remote resource without downloading it and return five labelled lines: the final URL after "
+            "redirects, the total size humanised, whether range requests are supported, the Content-Type, and a "
+            "suggested connection count - the server default when ranges work, 1 otherwise.\n"
+            "Read-only: creates no task, writes nothing to disk and can be repeated freely. It sends a GET with "
+            "Range: bytes=0-0 rather than a HEAD, so a server that mishandles range can still answer. Only public "
+            "HTTP/HTTPS endpoints are supported; no Cookie or custom headers, and no torrent, magnet or eD2K source.\n"
+            "proxy is optional and takes an absolute proxy URL such as http://127.0.0.1:7890 or "
+            "socks5://127.0.0.1:1080. When omitted the system proxy is auto-detected; when given it overrides that "
+            "auto-detection for this probe only and changes no global setting, so a probe can bypass a proxy the rest "
+            "of the process would use.\n"
+            "Failure modes: DNS failures, connection resets, TLS errors and non-2xx answers come back as tool errors "
+            "instead of a partial answer, with no retry and no fallback to plain HTTP. A host that ignores Range "
+            "still reports a size with range support false - that means no segmentation, not unreachable. The probe "
+            "timeout is short and fixed, so a slow host can fail here while download would still succeed.\n"
+            "Routing: a decision aid, never the download itself - it answers whether a resource is worth fetching and "
+            "how many connections it can use; call download or handoff_download to fetch it.\n"
+            "中文：只探测不下载，返回重定向后的地址、总大小、是否支持 Range、Content-Type 与建议连接数。\n"
+            "纯只读，可反复调用。proxy 可选，形如 http://127.0.0.1:7890 或 "
+            "socks5://127.0.0.1:1080，省略则自动探测系统代理，填写时仅本次探测优先于系统代理，不修改全局设置。DNS/连接/TLS/非 2xx 均直接报错且不重试；服务器忽略 Range "
+            "时仍会返回大小但标记不支持分段；超时较短，慢站可能探测失败而实际能下载。"
         ),
         "annotations": {
             "readOnlyHint": True,
@@ -179,8 +204,10 @@ TOOLS: List[Dict[str, Any]] = [
                 "proxy": {
                     "type": "string",
                     "description": (
-                        "Proxy URL such as http://127.0.0.1:7890; omitted means auto-detect the system proxy. "
-                        "中文：代理地址，省略则自动探测系统代理。"
+                        "Optional absolute proxy URL such as http://127.0.0.1:7890 or socks5://127.0.0.1:1080. Omitted means the "
+                        "system proxy is auto-detected; when given it overrides that auto-detection for this probe only and "
+                        "changes no global setting. 中文：可选代理地址，如 "
+                        "http://127.0.0.1:7890、socks5://127.0.0.1:1080；省略则自动探测系统代理，填写时仅本次探测优先，不改全局设置。"
                     ),
                 },
             },
@@ -191,14 +218,20 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "list_downloads",
         "title": "列出全部下载任务",
         "description": (
-            "Enumerate every task known to the current session with its progress, speed, connection count and state. "
-            "Read-only. There is no pagination and no automatic cleanup: completed, failed and canceled tasks "
-            "accumulate for the life of the session, so the response grows over time. "
-            "Use it when the task id is unknown; once you have one, get_download returns richer detail, and "
-            "download_stats gives aggregate throughput without per-task rows.\n"
-            "中文：列出当前会话内全部下载任务及其进度、速度、连接数与状态。纯只读。"
-            "没有分页也没有自动清理，完成、失败、已取消的任务会在会话生命周期内一直累积，因此返回内容会越来越长。"
-            "不知道 task_id 时用它枚举；拿到 id 后用 get_download 可看更详细字段，只看总吞吐不看单任务明细时用 download_stats。"
+            "Enumerate every task known to the current server process with its progress, speed, connection count and "
+            "state. Read-only: no task is created or modified.\n"
+            "Ordering and shape: submission order, oldest first, one compact line per task - task id, status token, "
+            "progress and downloaded/total, then speed, connections and the range-support flag. There is no "
+            "pagination, no state filter and no detail such as save path, ETA or error text. An empty registry "
+            "answers with a single sentence saying there are no tasks, not an empty list and not an error.\n"
+            "Scope: the registry is in-memory and per process, and nothing is cleaned up automatically, so completed, "
+            "failed and canceled tasks accumulate for the life of the session while a restart clears the list and "
+            "makes old ids unusable.\n"
+            "Routing: use it to discover an unknown task id; once you have one, get_download gives the full field set "
+            "including ETA and path, and download_stats gives aggregate throughput without per-task rows.\n"
+            "中文：按提交顺序列出本进程内全部任务的一行摘要（状态、进度、速度、连接数、分段支持）。\n"
+            "纯只读，无分页、无状态过滤、无自动清理；没有任务时返回一句话说明而不是空列表或错误。任务表只存在于内存，进程重启后旧 id 失效。不知道 id 时用它枚举，拿到 id 用 get_download "
+            "看完整字段，只看总吞吐用 download_stats。"
         ),
         "annotations": {
             "readOnlyHint": True,
@@ -213,14 +246,21 @@ TOOLS: List[Dict[str, Any]] = [
         "title": "查询单个任务详情",
         "description": (
             "Fetch the full detail of one task by id: state, progress, speed, connection count, ETA, save path and "
-            "the last error message. Richer than the one-line rows returned by list_downloads. "
-            "Read-only. An unknown task id is reported as a tool error, not an empty result, so treat an error "
-            "response as 'no such task' rather than a transport failure. "
-            "Use list_downloads first when the id is unknown.\n"
-            "中文：按 id 查询单个任务的完整详情：状态、进度、速度、连接数、预计剩余时间、保存路径与最后的错误信息。"
-            "比 list_downloads 返回的单行摘要更详细。纯只读。"
-            "task_id 不存在时以工具错误返回，而不是空结果，因此收到错误应理解为「任务不存在」而非传输故障。"
-            "不确定 id 时先用 list_downloads 枚举。"
+            "the last error message. Richer than the compact rows of list_downloads and read-only.\n"
+            "task_id format: dl_<epoch milliseconds>_<four digits>, for example dl_1767139200123_4821. It comes from "
+            "download or handoff_download, or from list_downloads, and must name a task that still exists in this "
+            "server process - ids are not persisted, so an id from an earlier session is simply unknown.\n"
+            "Return contract: the same text block download returns - a header with id, status token and "
+            "downloaded/total, a line with humanised speed, connections, range support and the remaining seconds when "
+            "known, the absolute save path, and an error line only for a failed task. A finished task keeps reporting "
+            "completed at 100 percent rather than disappearing.\n"
+            "Failure modes: an unknown, expired or already removed id raises a tool error rather than returning an "
+            "empty snapshot, so treat an isError answer as no-such-task instead of a transport failure.\n"
+            "Routing: poll it after download or handoff_download to watch a single task; use list_downloads when the "
+            "id is unknown and download_stats when only the aggregate matters.\n"
+            "中文：按 id 查询单个任务完整详情（状态、进度、速度、连接数、预计剩余、保存路径、错误）。\n"
+            "task_id 形如 dl_<毫秒时间戳>_<4 位数字>，由 download/handoff_download 返回或从 list_downloads 取得，必须指向本进程内仍存在的任务（id "
+            "不持久化，重启后旧 id 即失效）。返回值与 download 同款文本块；id 不存在时以工具错误返回而不是空快照。"
         ),
         "annotations": {
             "readOnlyHint": True,
@@ -234,7 +274,13 @@ TOOLS: List[Dict[str, Any]] = [
             "properties": {
                 "task_id": {
                     "type": "string",
-                    "description": "Task id returned by download or handoff_download. 中文：download 或 handoff_download 返回的任务 id。",
+                    "description": (
+                        "Task id in the form dl_<epoch milliseconds>_<four digits>, for example dl_1767139200123_4821, as "
+                        "returned by download or handoff_download or listed by list_downloads. It must name a task that still "
+                        "exists in this server process: ids are in-memory and not persisted, so an id from an earlier session is "
+                        "unknown and answers with a tool error. 中文：任务 id，形如 dl_<毫秒时间戳>_<4 位数字>，由 download/handoff_download 返回或从 "
+                        "list_downloads 取得，须为本进程内仍存在的任务，重启后旧 id 失效。"
+                    ),
                 },
             },
             "required": ["task_id"],
@@ -244,14 +290,20 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "pause_download",
         "title": "暂停下载任务",
         "description": (
-            "Pause a running download. The transfer stops, network sockets and file handles are closed, and the "
-            "piece bitmap is flushed to disk so resume_download can continue from the same offset. The connection is "
-            "torn down rather than kept idle. Only a task that is currently downloading changes state: on a "
-            "completed, canceled, failed or already paused task the call reports failure and names the current "
-            "state, leaving it untouched. Use get_download when you need the exact snapshot.\n"
-            "中文：暂停正在下载的任务。传输停止，网络连接与文件句柄被关闭，分片位图落盘，resume_download 可从同一偏移续传。"
-            "连接是被断开释放，不会保持空闲。只有当前正在下载的任务会改变状态；对已完成、已取消、已失败或已暂停的任务会明确返回失败并给出当前状态，状态保持不变。"
-            "需要精确快照可用 get_download 复核。"
+            "Pause a running download: the transfer stops, sockets and file handles are closed rather than kept idle, "
+            "and the piece bitmap is flushed so resume_download continues from the same offset.\n"
+            "Preconditions and return contract: only a task in the downloading state changes state. Success answers "
+            "the exact text '已暂停。' with isError false; anything else answers a failure sentence naming the current "
+            "status, also with isError false - so read the text, not the error flag. Pausing a paused task is "
+            "therefore a no-op that reports failure instead of an error.\n"
+            "task_id format: dl_<epoch milliseconds>_<four digits> from download, handoff_download or list_downloads, "
+            "and it must still exist in this process; an unknown id answers '暂停失败：任务不存在。'.\n"
+            "Routing: pause when the download should continue later at no re-download cost; cancel_download when it "
+            "should be abandoned, irreversibly; when only the current numbers are needed, get_download changes "
+            "nothing.\n"
+            "中文：暂停正在下载的任务，断开连接、分片位图落盘，可续传。\n"
+            "仅下载中状态可暂停；成功返回「已暂停。」，其余情况返回带当前状态的失败句且 isError 为 false，对已暂停任务调用等于无效操作。task_id 形如 dl_<毫秒>_<4 "
+            "位>，须仍存在于本进程。想留后路用 pause，要放弃用 cancel，只查数用 get_download。"
         ),
         "annotations": {
             "readOnlyHint": False,
@@ -265,7 +317,12 @@ TOOLS: List[Dict[str, Any]] = [
             "properties": {
                 "task_id": {
                     "type": "string",
-                    "description": "Task id to pause. 中文：要暂停的任务 id。",
+                    "description": (
+                        "Task id in the form dl_<epoch milliseconds>_<four digits> from download, handoff_download or "
+                        "list_downloads; it must still exist in this process and the task must currently be downloading, "
+                        "otherwise the call answers a failure sentence instead of pausing. 中文：任务 id，形如 dl_<毫秒>_<4 "
+                        "位>，须仍存在于本进程且当前处于下载中，否则返回失败说明。"
+                    ),
                 },
             },
             "required": ["task_id"],
@@ -275,15 +332,21 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "resume_download",
         "title": "恢复下载任务",
         "description": (
-            "Resume a task that is queued, paused or failed. Every engine supports restarting from the failed "
-            "state: the previous error is cleared, the source is probed again, and the transfer continues from the "
-            "control file when one exists, otherwise it starts from byte zero. Completed, canceled and still "
-            "running tasks are rejected, as is a task whose previous worker thread is still winding down - retry "
-            "after a moment. If the task fails again immediately, the returned snapshot carries the new error and "
-            "retrying the same url is usually pointless. A canceled task cannot be revived; submit the url again.\n"
-            "中文：恢复排队中、已暂停或已失败的任务。各引擎都支持从失败状态恢复：清掉上一轮报错，重新探测源，有控制文件就接着续传，没有则从零开始。"
-            "已完成、已取消、仍在下载的任务会被拒绝；上一轮工作线程尚未收尾时也会拒绝，稍等重试即可。"
-            "若恢复后立刻再次失败，返回的快照会带新的失败原因，此时对同一链接反复重试通常无意义。已取消的任务无法复活，需要重新提交 url。"
+            "Resume a task that is queued, paused or failed - every engine supports restarting from the failed state: "
+            "the previous error is cleared, the source is probed again, and the transfer continues from the control "
+            "file when one exists, otherwise from byte zero.\n"
+            "Return contract: success prints '已恢复。' followed by the same snapshot block get_download returns, sampled "
+            "after a short settle; that snapshot can still read pending while the worker spins up, so poll "
+            "get_download once more for live numbers. Failures are plain text with isError false, either "
+            "'恢复失败：任务不存在。' or a sentence naming the current status.\n"
+            "task_id format: dl_<epoch milliseconds>_<four digits> from download, handoff_download or list_downloads, "
+            "and it must still exist in this process, so a paused task from an earlier server run cannot be revived.\n"
+            "Routing: the counterpart of pause_download, and the only way back from a failed task; completed, "
+            "canceled and still-running tasks are rejected. A canceled task cannot be revived - submit the url with "
+            "download again. If resuming fails again within the same second, stop retrying and read the error field.\n"
+            "中文：恢复排队中、已暂停或已失败的任务，有控制文件则续传、否则从零开始。\n"
+            "成功返回「已恢复。」加一份快照（可能仍是 pending，需要再查 get_download）；失败为纯文本且 isError 为 false。task_id 形如 dl_<毫秒>_<4 位> "
+            "且须仍在本进程内存中。已取消任务无法复活，只能重新提交 url；重复立即失败时不要连试。"
         ),
         "annotations": {
             "readOnlyHint": False,
@@ -297,7 +360,11 @@ TOOLS: List[Dict[str, Any]] = [
             "properties": {
                 "task_id": {
                     "type": "string",
-                    "description": "Task id to resume; must be paused or, on supporting engines, failed. 中文：要恢复的任务 id，需为已暂停或受支持引擎下的失败任务。",
+                    "description": (
+                        "Task id in the form dl_<epoch milliseconds>_<four digits> from download, handoff_download or "
+                        "list_downloads; it must still exist and be queued, paused or failed - completed, canceled and running "
+                        "tasks are rejected. 中文：任务 id，形如 dl_<毫秒>_<4 位>，须仍存在且为排队中/已暂停/已失败，已完成、已取消、下载中的任务会被拒绝。"
+                    ),
                 },
             },
             "required": ["task_id"],
@@ -307,17 +374,22 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "cancel_download",
         "title": "取消下载任务",
         "description": (
-            "Cancel a task. Cancellation is irreversible: a canceled task cannot be resumed and must be submitted "
-            "again, although its record stays visible in list_downloads. "
-            "delete_file defaults to false, which only stops the transfer and keeps whatever bytes already landed. "
-            "Setting delete_file=true also removes the output file together with its control and partial artifacts "
-            "(segment bitmaps, HLS parts, eD2K state, torrent output directory), and this applies even to a task that "
-            "already completed, so it deletes a finished file. Treat delete_file=true as a destructive operation and "
-            "confirm the path with get_download beforehand.\n"
-            "中文：取消任务。取消不可逆：已取消的任务无法恢复，只能重新提交，但任务记录仍会保留在 list_downloads 中。"
-            "delete_file 默认 false，仅停止传输，已落盘的字节保留。"
-            "设为 true 时会连带删除输出文件及其控制与分片产物（分片位图、HLS 分片、eD2K 状态、BT 输出目录文件），"
-            "对已完成的任务同样生效，等于删掉成品文件。delete_file=true 属于破坏性操作，调用前请先用 get_download 核对路径。"
+            "Cancel a task. Cancellation is irreversible - a canceled task cannot be resumed and only the url can be "
+            "submitted again - although its record stays visible in list_downloads with status canceled.\n"
+            "delete_file defaults to false, which only stops the transfer and keeps the bytes already written. "
+            "Setting it to true also removes the output file together with its control and partial artifacts (segment "
+            "bitmaps, HLS parts, eD2K state, torrent output directory), including for a task that already completed, "
+            "so it deletes a finished file. Treat delete_file=true as destructive and confirm the path with "
+            "get_download first.\n"
+            "task_id format: dl_<epoch milliseconds>_<four digits> from download, handoff_download or list_downloads, "
+            "and it must still exist in this process. The call answers either '已取消。' or '取消失败（任务不存在）。' as plain text, "
+            "with isError false in both cases.\n"
+            "Routing: pause_download when the download may continue later without re-downloading; cancel_download "
+            "when the resource is no longer wanted; add delete_file=true only when the disk space has to be "
+            "reclaimed.\n"
+            "中文：取消任务，不可逆，记录保留在 list_downloads 中。\n"
+            "delete_file 默认 false 仅停止传输、保留已落盘字节；true 会连带删除输出文件与分片产物，对已完成任务同样生效，属破坏性操作，调用前先用 get_download 核对路径。task_id "
+            "形如 dl_<毫秒>_<4 位> 且须仍在本进程。返回「已取消。」或「取消失败（任务不存在）。」纯文本。想留后路用 pause，要回收磁盘才加 delete_file。"
         ),
         "annotations": {
             "readOnlyHint": False,
@@ -331,7 +403,12 @@ TOOLS: List[Dict[str, Any]] = [
             "properties": {
                 "task_id": {
                     "type": "string",
-                    "description": "Task id to cancel. 中文：要取消的任务 id。",
+                    "description": (
+                        "Task id in the form dl_<epoch milliseconds>_<four digits> from download, handoff_download or "
+                        "list_downloads; it must still exist in this process. Verify the save path with get_download before "
+                        "combining it with delete_file=true. 中文：任务 id，形如 dl_<毫秒>_<4 位>，须仍存在于本进程；与 delete_file=true 同用时先用 "
+                        "get_download 核对保存路径。"
+                    ),
                 },
                 "delete_file": {
                     "type": "boolean",
@@ -350,24 +427,28 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "handoff_download",
         "title": "接管浏览器登录态下载",
         "description": (
-            "Download a resource that requires a live login by supplying the browser's session context (Cookie, "
-            "Referer, User-Agent or arbitrary headers) to the multi-connection engine. "
-            "It does not connect to the browser and does not read or refresh cookies itself: nothing happens unless "
-            "the headers you pass are still valid, and no browser tab needs to stay open. "
-            "Always asynchronous, there is no wait option: you get a task id back and must follow it with "
-            "get_download. "
-            "Cookies are not validated up front. A 401 or 403 surfaces later as a failed task. A 302 redirect that lands on "
-            "HTML is failed rather than stored: when the call presents a binary resource, an HTML reply is reported "
-            "as an error, so a login wall cannot silently become a completed file. HTML is accepted only when a web "
-            "page was requested (html mime type, or a .html/.htm file name). Only http and https sources are "
-            "accepted. Use this instead of download when a plain request would hit a login wall.\n"
-            "中文：把浏览器会话上下文（Cookie、Referer、User-Agent 或任意请求头）交给多连接引擎，用于下载需要登录态的资源。"
-            "它不会连接浏览器，也不会自行读取或刷新 Cookie：只有你传入的头仍然有效才有意义，且无需浏览器标签页保持打开。"
-            "固定为异步提交，没有 wait 选项，返回 task_id 后必须用 get_download 跟踪。"
-            "Cookie 不会预先校验：401/403 在后台表现为任务失败；302 落到 HTML 页同样判失败而不落盘——"
-            "声明为二进制资源时收到 HTML 会直接报错，登录墙不会变成 completed 的假文件。"
-            "只有请求本身要网页（mime 为 HTML 或文件名 .html/.htm）时才接受 HTML。仅接受 http 与 https 源。"
-            "普通请求会撞登录墙时用它替代 download。"
+            "Download a resource that requires a live login by handing the browser session context (Cookie, Referer, "
+            "User-Agent or arbitrary headers) to the multi-connection engine. It does not connect to the browser and "
+            "does not read or refresh cookies: nothing happens unless the headers you pass are still valid, and no "
+            "tab needs to stay open.\n"
+            "Return contract: the same text snapshot download returns - task id, status, progress, speed, connections "
+            "and save path - and there is no wait option at all, so progress is tracked with get_download or "
+            "download_stats.\n"
+            "filename and out_dir: filename only suggests a name and is ignored when omitted, in which case the URL "
+            "or Content-Disposition decides; out_dir is a directory, and for torrents the payload lands inside it as "
+            "a subdirectory, so the same resource into two directories is two tasks. connections is the parallel "
+            "range count for HTTP sources and the peer ceiling for torrents.\n"
+            "Failure modes: cookies are not validated up front, so an expired session surfaces later as a failed task "
+            "- 401/403, or a 302 into an HTML login page, which is failed rather than stored, so a login wall cannot "
+            "silently become a completed file. HTML is accepted only when a web page was requested (an HTML mime "
+            "type, or a .html/.htm name). Only http and https sources are accepted.\n"
+            "Routing: use it instead of download when a plain request would hit a login wall; use download for "
+            "anonymous resources, since it needs no headers and can wait; use probe_url when size or range support is "
+            "the open question.\n"
+            "中文：把浏览器会话上下文交给多连接引擎，下载需要登录态的资源。\n"
+            "返回值与 download 同款文本快照，固定异步、无 wait，只能用 get_download 或 download_stats 跟踪。filename 仅为建议名（省略时按 URL 或 Content- "
+            "Disposition），out_dir 为目录、BT 时在其下建子目录；connections 对 HTTP 是并行分段数、对 BT 是 peer 上限。Cookie 不预校验，401/403 或 302 "
+            "落到 HTML 登录页都会判为任务失败而不落盘。"
         ),
         "annotations": {
             "readOnlyHint": False,
@@ -427,15 +508,20 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "download_stats",
         "title": "查看全局下载吞吐",
         "description": (
-            "Return one aggregate line about overall throughput: total task count, number of tasks currently "
-            "downloading, combined speed in bytes per second and total active connections. "
-            "Read-only and cheap to call: it reports counts, not per-task rows, so the output stays short no matter "
-            "how many tasks have accumulated. "
-            "Only tasks in the downloading state count as active, so paused or failed tasks are excluded from speed "
-            "and connections. Use list_downloads when per-task detail is needed.\n"
-            "中文：返回一行全局吞吐汇总：任务总数、当前处于下载中的任务数、合计速度（字节/秒）与活动连接总数。"
-            "纯只读且输出轻量：只给计数不给单任务明细，无论累积多少任务，返回内容都保持简短。"
-            "仅「下载中」状态计入活动数，暂停或失败的任务不计入速度与连接数。需要单任务明细时用 list_downloads。"
+            "Return one aggregate line about overall throughput: total task count, how many tasks are downloading, "
+            "their combined instantaneous speed and their total live connections.\n"
+            "Return contract: four labelled numbers - task total, active count, total speed humanised as KB/s or "
+            "MB/s, and active connections. Active counts tasks in the downloading state only, so paused, pending and "
+            "failed tasks contribute to the task total but not to speed or connections. Every value is recomputed "
+            "from the current snapshots on each call, which makes this an instant reading rather than an average "
+            "since start or a cumulative session total.\n"
+            "Cost: no disk I/O and no per-task rows, so the output stays one line however many tasks have accumulated "
+            "and the call is safe to poll.\n"
+            "Routing: aggregate view; use list_downloads for per-task rows and get_download for one task's ETA, path "
+            "and error text.\n"
+            "中文：返回一行全局吞吐：任务总数、下载中任务数、合计瞬时速度（KB/s 或 MB/s）与活动连接数。\n"
+            "纯只读、输出恒为一行，可安全轮询。只有 downloading 状态计入活动数，暂停/排队/失败任务只计入任务总数；数值每次按当前快照重算，属瞬时读数而非累计。需要单任务明细用 "
+            "list_downloads，需要 ETA 与路径用 get_download。"
         ),
         "annotations": {
             "readOnlyHint": True,
