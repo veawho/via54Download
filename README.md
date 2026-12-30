@@ -54,6 +54,75 @@ AIGC:
 - 浏览器接管：MV3 扩展把浏览器下载交给引擎，自动携带 Cookie / Referer / UA
 - 可被任何 agent 控制：REST（带 Token 鉴权）+ MCP stdio 9 个工具
 
+## 📦 安装与 MCP 客户端配置 / Install & MCP Client Setup
+
+### 1. 安装（当前为源码安装）
+
+`via54download` **尚未发布到 PyPI**（`pyproject.toml` 里 `name = "via54download"`，PyPI 上查无此包），所以当前真实可用的只有下面三种：
+
+```bash
+# A. 源码安装（推荐）：装完即得 via54dl 与 via54dl-gui 两个命令
+git clone https://github.com/veawho/via54Download.git
+cd via54Download
+pip install .                        # Python 3.9+，零第三方运行时依赖
+
+# B. 从 Git 仓库直接安装（不保留仓库目录）
+pip install "git+https://github.com/veawho/via54Download.git"
+
+# C. 不装 Python 包，直接用 Release v2.4.4 的预编译件
+#    via54dl-2.4.4-windows-x86_64.exe / -linux-x86_64 / -macos-arm64 / -macos-x86_64
+#    via54dl-2.4.4.pyz  →  python via54dl-2.4.4.pyz mcp --dir /absolute/Downloads
+```
+
+### 2. Claude Code
+
+```bash
+# 文件只会写进 --dir 指向的目录，务必用绝对路径
+claude mcp add via54download -- via54dl mcp --dir /absolute/Downloads
+
+# 没有 pip install、直接在仓库根目录用时
+claude mcp add via54download -- python -m via54dl mcp --dir /absolute/Downloads
+```
+
+### 3. Cursor / 通用客户端（`mcpServers`）
+
+```json
+{
+  "mcpServers": {
+    "via54download": {
+      "command": "via54dl",
+      "args": ["mcp", "--dir", "/absolute/Downloads", "--max-tasks", "3"],
+      "env": {}
+    }
+  }
+}
+```
+
+`--max-tasks` 可省，默认取配置项 `MAX_CONCURRENT_TASKS`（默认 3）。Windows 路径写成 `D:/Downloads` 或 `D:\\Downloads`。
+
+### 4. VS Code（GitHub Copilot）
+
+写进用户级 `~/.copilot/mcp-config.json`，或工作区根目录的 `.mcp.json`；两处都用 `mcpServers` 键（旧的 `.vscode/mcp.json` + `servers` 写法已废弃）：
+
+```json
+{
+  "mcpServers": {
+    "via54download": {
+      "command": "via54dl",
+      "args": ["mcp", "--dir", "D:/Downloads"]
+    }
+  }
+}
+```
+
+### 5. 能力与权限
+
+- **网络**：任意 http/https（Range 分段）、BitTorrent/magnet（tracker + DHT）、eD2K 服务器；可选系统代理 / HTTP CONNECT / SOCKS5。
+- **文件系统**：只写 `--dir` 目录（未指定时为进程工作目录）；此外仅读取调用方显式给出的 `.torrent` / `.meta4` / `.metalink` 路径。
+- **凭据**：不需要。没有账号体系；`handoff_download` 的 Cookie / Referer / UA 由调用参数逐次传入，不落盘保存。HTTP 控制面的 `serve --token` 只作用于 REST，MCP stdio 不校验 token。
+- **默认写入位置**：`--dir`。
+- **风险提示**：9 个工具中 5 个会改变任务状态或写盘（`download` / `handoff_download` / `pause_download` / `resume_download` / `cancel_download`）；其中 `cancel_download` 传 `delete_file=true` 会删除已下载分片，不可恢复。
+
 ## 快速开始
 
 ### 桌面界面（推荐普通用户）
